@@ -1,0 +1,2969 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KINETIC // DUB_VISION v3 — Crisp Camera + Random Image Delay & Glitch VJ Synth</title>
+    <style>
+        /* =====================================================================
+           ZERO-DEPENDENCY BRUTALIST INDUSTRIAL EURORACK VIDEO-SYNTH UI
+           Graphite #09090b, Signal Acid Amber/Orange & Cyan, System Monospace
+           100% Standalone Single-File — Deploy directly to Netlify / GitHub Pages
+           ===================================================================== */
+        :root {
+            --bg-void: #050507;
+            --bg-rack: rgba(9, 9, 11, 0.94);
+            --bg-mod: rgba(16, 16, 20, 0.92);
+            --bg-ctrl: #141419;
+            --border: #262630;
+            --border-hi: #434354;
+            --fg-main: #ececf2;
+            --fg-dim: #9090a2;
+            --fg-mute: #58586a;
+            --amber: #ff5500;
+            --acid: #ffb800;
+            --cyan: #00e5ff;
+            --lime: #b8ff00;
+        }
+
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: var(--bg-void);
+            color: var(--fg-main);
+            font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+            font-size: 11px;
+            line-height: 1.28;
+        }
+
+        #outputCanvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            cursor: crosshair;
+            background: #040406;
+        }
+
+        /* TOP PERFORMANCE & SCENE BAR */
+        #topBar {
+            position: fixed;
+            top: 8px;
+            left: 8px;
+            right: 8px;
+            z-index: 45;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            background: var(--bg-rack);
+            border: 1px solid var(--border);
+            padding: 5px 8px;
+            backdrop-filter: blur(8px);
+            transition: opacity 0.18s ease;
+        }
+
+        body.hud-hidden #controlRack {
+            transform: translateX(calc(100% + 20px));
+            pointer-events: none;
+        }
+        body.hud-hidden #topBar {
+            opacity: 0.12;
+        }
+        body.hud-hidden #topBar:hover {
+            opacity: 0.96;
+        }
+
+        .bar-group {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            flex-wrap: wrap;
+        }
+
+        .brand-tag {
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            color: var(--fg-main);
+            padding-right: 7px;
+            border-right: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .dot-live {
+            width: 8px;
+            height: 8px;
+            background: var(--amber);
+            display: inline-block;
+            box-shadow: 0 0 8px var(--amber);
+        }
+
+        /* 4-BAND FFT VU METER STRIP */
+        .mini-leds {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            background: #0c0c10;
+            border: 1px solid var(--border);
+            padding: 3px 6px;
+        }
+        .led-col {
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            font-size: 9px;
+            color: var(--fg-dim);
+        }
+        .led-track {
+            width: 28px;
+            height: 6px;
+            background: #171720;
+            border: 1px solid #2b2b36;
+            overflow: hidden;
+        }
+        .led-fill { height: 100%; width: 0%; }
+        .led-sub  { background: var(--amber); }
+        .led-low  { background: var(--acid); }
+        .led-mid  { background: var(--cyan); }
+        .led-high { background: var(--lime); }
+
+        /* EURORACK RIGHT CONTROL RACK */
+        #controlRack {
+            position: fixed;
+            top: 48px;
+            right: 8px;
+            bottom: 8px;
+            width: 416px;
+            max-width: calc(100vw - 16px);
+            z-index: 40;
+            background: var(--bg-rack);
+            border: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            backdrop-filter: blur(10px);
+            transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .rack-scroll {
+            flex: 1;
+            overflow-y: auto;
+            padding: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .rack-scroll::-webkit-scrollbar { width: 5px; }
+        .rack-scroll::-webkit-scrollbar-track { background: #09090b; }
+        .rack-scroll::-webkit-scrollbar-thumb { background: #32323e; }
+        .rack-scroll::-webkit-scrollbar-thumb:hover { background: var(--amber); }
+
+        /* MODULE CARDS */
+        .mod-box {
+            background: var(--bg-mod);
+            border: 1px solid var(--border);
+            padding: 7px 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .mod-hdr {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 4px;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+        }
+        .t-amber { color: var(--amber); }
+        .t-acid  { color: var(--acid); }
+        .t-cyan  { color: var(--cyan); }
+        .t-dim   { color: var(--fg-dim); }
+
+        /* GRIDS & FLEX HELPERS */
+        .row { display: flex; align-items: center; gap: 5px; }
+        .row-between { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+        .g-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
+        .g-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+        .g-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+
+        /* TACTILE HARDWARE BUTTONS */
+        button, .btn {
+            font-family: inherit;
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+            background: var(--bg-ctrl);
+            color: var(--fg-main);
+            border: 1px solid var(--border);
+            padding: 4px 6px;
+            cursor: pointer;
+            text-transform: uppercase;
+            transition: border-color 0.08s, background 0.08s, color 0.08s;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        button:hover {
+            border-color: var(--border-hi);
+            background: #1e1e26;
+        }
+        button.act-amber {
+            background: var(--amber);
+            border-color: var(--amber);
+            color: #050507;
+            font-weight: 800;
+        }
+        button.act-acid {
+            background: var(--acid);
+            border-color: var(--acid);
+            color: #050507;
+            font-weight: 800;
+        }
+        button.act-cyan {
+            background: var(--cyan);
+            border-color: var(--cyan);
+            color: #050507;
+            font-weight: 800;
+        }
+        button.rec-blink {
+            background: var(--amber);
+            border-color: #ff884d;
+            color: #fff;
+            animation: blinkRec 0.85s infinite;
+        }
+        @keyframes blinkRec {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.42; }
+        }
+
+        /* SELECTS, TEXT & CHECKBOXES */
+        select, input[type="text"] {
+            font-family: inherit;
+            font-size: 10px;
+            background: #0d0d12;
+            color: var(--fg-main);
+            border: 1px solid var(--border);
+            padding: 4px 5px;
+            outline: none;
+            width: 100%;
+        }
+        select:focus, input[type="text"]:focus {
+            border-color: var(--cyan);
+        }
+
+        .chk-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: #0d0d12;
+            border: 1px solid var(--border);
+            padding: 3px 6px;
+            font-size: 9px;
+            color: var(--fg-dim);
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .chk-pill input {
+            margin: 0;
+            accent-color: var(--amber);
+            cursor: pointer;
+        }
+
+        /* LIVE DECK A / DECK B / PRELOAD MONITOR STRIP */
+        .monitor-bar {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 5px;
+            background: #0b0b0f;
+            border: 1px solid var(--border);
+            padding: 5px;
+        }
+        .mon-box {
+            position: relative;
+            height: 54px;
+            background: #050508;
+            border: 1px solid #2b2b36;
+            overflow: hidden;
+        }
+        .mon-box.mon-a { border-color: var(--amber); }
+        .mon-box.mon-b { border-color: var(--cyan); }
+        .mon-box canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            object-fit: cover;
+        }
+        .mon-badge {
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            background: rgba(5, 5, 8, 0.84);
+            padding: 1px 4px;
+            font-size: 8.5px;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+            border: 1px solid rgba(255,255,255,0.12);
+        }
+        .mon-sub {
+            position: absolute;
+            bottom: 2px;
+            right: 2px;
+            background: rgba(5, 5, 8, 0.84);
+            padding: 0 4px;
+            font-size: 8px;
+            color: var(--fg-dim);
+            max-width: 94%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* 4-SLOT CLICKABLE PRELOAD QUEUE STRIP */
+        .queue-strip {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr) auto;
+            gap: 4px;
+            background: #0b0b0f;
+            border: 1px solid var(--border);
+            padding: 4px;
+            align-items: center;
+        }
+        .q-slot {
+            height: 36px;
+            border: 1px solid #262632;
+            background: #121218;
+            position: relative;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 8px;
+            color: var(--fg-mute);
+            cursor: pointer;
+            transition: border-color 0.1s, transform 0.08s;
+        }
+        .q-slot:hover {
+            border-color: var(--amber);
+        }
+        .q-slot.ready {
+            border-color: rgba(0, 229, 255, 0.65);
+        }
+        .q-slot canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .q-slot-tag {
+            position: absolute;
+            bottom: 0;
+            right: 0;
+            background: rgba(0, 0, 0, 0.82);
+            color: var(--cyan);
+            font-size: 7.5px;
+            padding: 0 3px;
+        }
+
+        /* EURORACK SLIDER ROWS + MIDI LEARN TARGETS */
+        .ctrl-row {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            padding: 2px 3px;
+            border: 1px solid transparent;
+        }
+        .ctrl-lbl {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 9.5px;
+            color: var(--fg-dim);
+        }
+        .ctrl-lbl strong {
+            color: var(--fg-main);
+            font-weight: 700;
+        }
+        .val-num {
+            color: var(--fg-main);
+            font-variant-numeric: tabular-nums;
+        }
+        .cc-badge {
+            font-size: 8px;
+            padding: 0 3px;
+            background: #1a1a24;
+            border: 1px solid var(--cyan);
+            color: var(--cyan);
+            margin-left: 4px;
+            display: none;
+        }
+        .cc-badge.mapped { display: inline-block; }
+
+        body.midi-learn-mode [data-midi-id] {
+            outline: 1px dashed var(--cyan);
+            cursor: pointer !important;
+        }
+        body.midi-learn-mode [data-midi-id].midi-armed {
+            outline: 1px solid var(--amber);
+            background: rgba(255, 85, 0, 0.16);
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 5px;
+            background: #15151d;
+            border: 1px solid #2c2c3a;
+            outline: none;
+            margin: 2px 0;
+            cursor: ew-resize;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 10px;
+            height: 14px;
+            background: var(--amber);
+            border: 1px solid #000;
+            cursor: ew-resize;
+        }
+        input[type="range"].cyan-rng::-webkit-slider-thumb { background: var(--cyan); }
+        input[type="range"].acid-rng::-webkit-slider-thumb { background: var(--acid); }
+
+        /* DRAG & DROP OVERLAY & TOAST MESSAGE BOX */
+        #dropOverlay {
+            position: fixed;
+            inset: 12px;
+            z-index: 60;
+            border: 2px dashed var(--amber);
+            background: rgba(5, 5, 7, 0.9);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.14s ease;
+        }
+        #dropOverlay.active { opacity: 1; }
+
+        #toastBox {
+            position: fixed;
+            bottom: 10px;
+            left: 10px;
+            z-index: 55;
+            max-width: 390px;
+            background: #0a0a0e;
+            border: 1px solid var(--border);
+            border-left: 3px solid var(--amber);
+            padding: 7px 10px;
+            pointer-events: none;
+            opacity: 0;
+            transform: translateY(8px);
+            transition: opacity 0.18s ease, transform 0.18s ease;
+        }
+        #toastBox.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <!-- FULL-VIEWPORT 60FPS MAIN VJ OUTPUT -->
+    <canvas id="outputCanvas"></canvas>
+
+    <!-- MULTI-FILE DRAG & DROP OVERLAY -->
+    <div id="dropOverlay">
+        <div style="color:var(--amber);font-size:18px;font-weight:800;letter-spacing:0.1em;">[ DROP IMAGES INTO DECK B POOL OR AUDIO TRACK ]</div>
+        <div style="color:var(--fg-dim);margin-top:6px;">Drop 1–200+ JPG/PNG/WEBP images for zero-latency rotation, or WAV/MP3/FLAC/OGG for live audio drive</div>
+    </div>
+
+    <!-- TOP STATUS, 4-BAND FFT VU & PERFORMANCE SCENE BAR -->
+    <header id="topBar">
+        <div class="bar-group">
+            <div class="brand-tag">
+                <span class="dot-live" id="beatLed"></span>
+                <span>KINETIC // DUB_VISION v3</span>
+            </div>
+            <span class="t-dim">FPS:<strong id="fpsVal" style="color:var(--fg-main)">60</strong></span>
+
+            <!-- 4-Band SUB / LOW / MID / HIGH FFT Meters -->
+            <div class="mini-leds">
+                <div class="led-col"><span>SUB</span><div class="led-track"><div id="ledSub" class="led-fill led-sub"></div></div></div>
+                <div class="led-col"><span>LOW</span><div class="led-track"><div id="ledLow" class="led-fill led-low"></div></div></div>
+                <div class="led-col"><span>MID</span><div class="led-track"><div id="ledMid" class="led-fill led-mid"></div></div></div>
+                <div class="led-col"><span>HI</span><div class="led-track"><div id="ledHigh" class="led-fill led-high"></div></div></div>
+                <span id="peakPill" style="font-size:8.5px;padding:0 4px;border:1px solid var(--border);color:var(--fg-mute);">BEAT</span>
+            </div>
+        </div>
+
+        <!-- 4 INSTANT CRISP PERFORMANCE SCENES -->
+        <div class="bar-group">
+            <button data-macro="1" data-midi-id="scene1" class="macro-btn act-amber" title="Razor 1-bit camera/synth silhouette cutout over crisp random photography + dub trails">[1] CRISP SILHOUETTE DUB</button>
+            <button data-macro="2" data-midi-id="scene2" class="macro-btn" title="100% opaque crisp alternating Deck A / Deck B slices + motion punch">[2] MOTION SLICE RAVE</button>
+            <button data-macro="3" data-midi-id="scene3" class="macro-btn" title="Sharp foreground Deck A while random images swirl inside acid hue delay tunnel">[3] ACID TUNNEL INJECT</button>
+            <button data-macro="4" data-midi-id="scene4" class="macro-btn" title="24-frame Chrono-RGB time-split + fine art / archival beat cuts">[4] CHRONO ART ARCHIVE</button>
+        </div>
+
+        <!-- LIVE GIG / DEPLOY / PROJECTOR / MIDI -->
+        <div class="bar-group">
+            <span id="midiStatusTag" style="font-size:9px;color:var(--fg-mute);padding:0 3px;">MIDI:OFF</span>
+            <button id="btnMidiLearn" title="Map hardware MIDI CC knobs/buttons">MIDI</button>
+            <button id="btnProjector" class="act-cyan" title="Open clean borderless 60fps window for external Projector / HDMI">POP-OUT PROJECTOR</button>
+            <button id="btnDownloadHtml" class="act-acid" title="Download standalone index.html ready to drag onto Netlify Drop / GitHub Pages">⬇ DEPLOY .HTML</button>
+            <button id="btnFullscreen" title="Fullscreen [F]">[F]</button>
+            <button id="btnToggleHud" title="Hide / Show Rack UI [H]">[H] HUD</button>
+        </div>
+    </header>
+
+    <!-- NON-INTRUSIVE HARDWARE TOAST -->
+    <div id="toastBox">
+        <div id="toastTitle" style="font-size:9px;font-weight:800;letter-spacing:0.1em;color:var(--amber);">DUB_VISION v3</div>
+        <div id="toastMsg" style="color:var(--fg-main);margin-top:2px;">System armed.</div>
+    </div>
+
+    <!-- RIGHT EURORACK HARDWARE CONTROL PANEL -->
+    <aside id="controlRack">
+        <div class="rack-scroll">
+
+            <!-- =========================================================
+                 01 // DUAL-DECK SOURCES & MASSIVE RANDOM IMAGE ENGINE
+                 ========================================================= -->
+            <section class="mod-box">
+                <div class="mod-hdr">
+                    <span class="t-cyan">01 // DUAL-DECK SOURCES (A ⇄ B)</span>
+                    <select id="resSelect" style="width:auto;padding:1px 4px;font-size:9px;" title="Internal Processing Resolution">
+                        <option value="360">PERF 640x360</option>
+                        <option value="540" selected>CRISP 960x540</option>
+                        <option value="720">HD 1280x720</option>
+                    </select>
+                </div>
+
+                <!-- LIVE MINI-MONITORS FOR DECK A & DECK B -->
+                <div class="monitor-bar">
+                    <div class="mon-box mon-a">
+                        <canvas id="monCanvasA" width="160" height="90"></canvas>
+                        <span class="mon-badge" style="color:var(--amber);">DECK A [LIVE]</span>
+                        <span class="mon-sub" id="monLabelA">SYNTH GEOMETRY</span>
+                    </div>
+                    <div class="mon-box mon-b">
+                        <canvas id="monCanvasB" width="160" height="90"></canvas>
+                        <span class="mon-badge" style="color:var(--cyan);">DECK B [ACTIVE]</span>
+                        <span class="mon-sub" id="monLabelB">OMNI-MIX</span>
+                    </div>
+                </div>
+
+                <!-- DECK A: CAMERA / UPLOAD / SYNTH GEOMETRY -->
+                <div style="background:#0c0c10;border:1px solid var(--border);padding:5px;display:flex;flex-direction:column;gap:4px;">
+                    <div class="row-between">
+                        <strong style="color:var(--amber);font-size:9.5px;">DECK A: CAMERA / FOREGROUND</strong>
+                        <div class="row">
+                            <button id="btnMirrorA" class="act-amber" style="padding:1px 5px;font-size:8.5px;">MIRROR</button>
+                        </div>
+                    </div>
+                    <div class="g-3">
+                        <button id="btnDeckACam">LIVE CAMERA</button>
+                        <button id="btnDeckAUpload">LOCAL IMG/VID</button>
+                        <button id="btnDeckAGrid" class="act-amber">SYNTH GEOM</button>
+                    </div>
+                    <input type="file" id="fileDeckA" accept="image/*,video/*" class="hidden">
+                    <div id="camSelectRow" class="row hidden">
+                        <select id="videoDeviceSelect"></select>
+                    </div>
+                    <div class="ctrl-row" data-midi-id="camContrast">
+                        <div class="ctrl-lbl">
+                            <span>DECK A CONTRAST / GAIN TRIM <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblCamContrast">1.15x</span>
+                        </div>
+                        <input type="range" id="ctrlCamContrast" min="0.7" max="2.4" step="0.05" value="1.15">
+                    </div>
+                </div>
+
+                <!-- DECK B: MASSIVE MULTI-SOURCE RANDOM IMAGE ENGINE -->
+                <div style="background:#0c0c10;border:1px solid var(--border);padding:5px;display:flex;flex-direction:column;gap:5px;">
+                    <div class="row-between">
+                        <strong style="color:var(--cyan);font-size:9.5px;">DECK B: RANDOM IMAGE STREAM</strong>
+                        <div class="row">
+                            <label class="chk-pill" title="Include live street/road CCTV cameras inside OMNI-MIX shuffle">
+                                <input type="checkbox" id="chkIncludeCctv"> +CCTV
+                            </label>
+                            <button id="btnHoldB" data-midi-id="holdB" style="padding:2px 5px;font-size:8.5px;" title="Lock current Deck B image">HOLD B</button>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <select id="deckBPoolSelect">
+                            <option value="omni" selected>1. OMNI-MIX (PHOTOS + ART + WIKI ARCHIVES)</option>
+                            <option value="picsum">2. PICSUM HD RANDOM PHOTOGRAPHY</option>
+                            <option value="wikiwild">3. WIKIMEDIA WILD RANDOM (UNPREDICTABLE)</option>
+                            <option value="wikicurated">4. WIKIMEDIA CURATED PHOTO & ARCHIVES</option>
+                            <option value="artic">5. FINE ART & PRINTS (CHICAGO IIIF OPEN ART)</option>
+                            <option value="nasa">6. NASA SPACE ARCHIVE & NOAA SATELLITE</option>
+                            <option value="cctv">7. LIVE ROAD & NIGHT CCTV (DIGITRAFFIC)</option>
+                            <option value="local">8. LOCAL IMAGE POOL (MULTI-DROP) / CUSTOM URL</option>
+                        </select>
+                    </div>
+
+                    <!-- Sub-theme selector for Wikimedia Curated -->
+                    <div id="wikiThemeRow" class="row hidden">
+                        <select id="wikiThemeSelect">
+                            <option value="__ALL__" selected>CURATED: ALL PHOTOGRAPHY & ARCHIVE THEMES</option>
+                            <option value="street photography|documentary photography|night photography">DOCUMENTARY & STREET PHOTOGRAPHY</option>
+                            <option value="brutalist architecture|industrial plant|concrete bunker">BRUTALIST & INDUSTRIAL ARCHITECTURE</option>
+                            <option value="kodachrome|35mm film photograph|vintage snapshot">ANALOG FILM & VINTAGE PHOTOGRAPHY</option>
+                            <option value="cathode ray|oscilloscope|mainframe computer|circuit board">CYBERNETICS / CRT / RETRO-TECH</option>
+                            <option value="jellyfish|scanning electron microscope|bioluminescence">DEEP SEA / MICROSCOPY / NATURE</option>
+                            <option value="chest radiograph|thermography|weather radar">RADAR / THERMOGRAPHY / X-RAY</option>
+                        </select>
+                    </div>
+
+                    <!-- Local Multi-Drop & Custom URL controls -->
+                    <div id="localPoolRow" class="hidden" style="display:flex;flex-direction:column;gap:4px;">
+                        <button id="btnLoadPoolFiles">+ LOAD MULTIPLE LOCAL IMAGES (DRAG & DROP ANYTIME)</button>
+                        <input type="file" id="fileLocalPool" accept="image/*" multiple class="hidden">
+                        <div class="row">
+                            <input type="text" id="customCamUrlInput" placeholder="Optional Custom Image / Live Snapshot URL...">
+                            <button id="btnApplyCustomUrl" class="act-cyan">SET URL</button>
+                        </div>
+                    </div>
+
+                    <!-- 4-Slot Clickable Zero-Latency Preload Strip -->
+                    <div class="queue-strip">
+                        <div class="q-slot" id="qSlot0" title="Click to cut immediately to Slot 1"><span>PRE 1</span><span class="q-slot-tag">NEXT</span></div>
+                        <div class="q-slot" id="qSlot1" title="Click to cut immediately to Slot 2"><span>PRE 2</span><span class="q-slot-tag">+2</span></div>
+                        <div class="q-slot" id="qSlot2" title="Click to cut immediately to Slot 3"><span>PRE 3</span><span class="q-slot-tag">+3</span></div>
+                        <div class="q-slot" id="qSlot3" title="Click to cut immediately to Slot 4"><span>PRE 4</span><span class="q-slot-tag">+4</span></div>
+                        <button id="btnPullNextB" data-midi-id="pullNextB" class="act-cyan" style="height:36px;padding:0 8px;">NEXT [N]</button>
+                    </div>
+
+                    <!-- Beat-Flip & Auto-Cycle Timer Row -->
+                    <div class="g-2">
+                        <button id="btnBeatPullB" data-midi-id="beatPullToggle" class="act-amber">KICK -> NEXT: ON</button>
+                        <select id="autoCycleSelect" title="Automatic timed image flip">
+                            <option value="0" selected>AUTO-CYCLE: OFF</option>
+                            <option value="2">AUTO-CYCLE: 2s</option>
+                            <option value="4">AUTO-CYCLE: 4s</option>
+                            <option value="8">AUTO-CYCLE: 8s</option>
+                            <option value="16">AUTO-CYCLE: 16s</option>
+                        </select>
+                    </div>
+
+                    <div class="ctrl-row" data-midi-id="pullCooldown">
+                        <div class="ctrl-lbl">
+                            <span>KICK FLIP COOLDOWN (ANTI-SEIZE) <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblCooldown">0.75s</span>
+                        </div>
+                        <input type="range" id="ctrlCooldown" class="cyan-rng" min="0.20" max="4.00" step="0.05" value="0.75">
+                    </div>
+                </div>
+            </section>
+
+            <!-- =========================================================
+                 02 // CRISP A/B MIXER & KEYING (ZERO GREY WASHOUT)
+                 ========================================================= -->
+            <section class="mod-box">
+                <div class="mod-hdr">
+                    <span class="t-amber">02 // CRISP A/B MIXER & KEYING</span>
+                    <button id="btnSwapAB" data-midi-id="swapAB" style="padding:1px 6px;font-size:9px;" title="Swap Deck A & Deck B roles [X]">[X] SWAP A⇄B</button>
+                </div>
+
+                <div class="row">
+                    <select id="mixModeSelect">
+                        <option value="hardluma" selected>1. HARD LUMA CUT (RAZOR SILHOUETTE + EDGE)</option>
+                        <option value="motion">2. MOTION PUNCH MASK (CAMERA MOVEMENT CUT)</option>
+                        <option value="slicegrid">3. SLICE / GRID INTERLEAVE (100% OPAQUE)</option>
+                        <option value="inject">4. CLEAN FG + DELAY INJECT (B IN TRAILS)</option>
+                        <option value="beatcut">5. BEAT HARD-CUT / STROBE (100% A ⇄ 100% B)</option>
+                        <option value="contrast">6. HIGH-CONTRAST DIFFERENCE / BLACK-CRUSH</option>
+                    </select>
+                </div>
+
+                <div class="ctrl-row" data-midi-id="xfade">
+                    <div class="ctrl-lbl">
+                        <span><strong>A ⇄ B MIX / BALANCE</strong> <span class="cc-badge"></span></span>
+                        <span class="val-num" id="lblXfade">55%</span>
+                    </div>
+                    <input type="range" id="ctrlXfade" min="0" max="1" step="0.01" value="0.55">
+                </div>
+
+                <div class="ctrl-row" data-midi-id="fgClarity">
+                    <div class="ctrl-lbl">
+                        <span><strong>FOREGROUND CLARITY</strong> (DRY CRISP OVER TRAILS) <span class="cc-badge"></span></span>
+                        <span class="val-num" id="lblFgClarity">58%</span>
+                    </div>
+                    <input type="range" id="ctrlFgClarity" class="acid-rng" min="0" max="1" step="0.01" value="0.58">
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="keyThresh">
+                        <div class="ctrl-lbl">
+                            <span>KEY / MOTION THRESH <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblKeyThresh">44%</span>
+                        </div>
+                        <input type="range" id="ctrlKeyThresh" min="0.05" max="0.95" step="0.01" value="0.44">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="edgeSharp">
+                        <div class="ctrl-lbl">
+                            <span>EDGE SHARPNESS <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblEdgeSharp">88%</span>
+                        </div>
+                        <input type="range" id="ctrlEdgeSharp" class="cyan-rng" min="0.05" max="1" step="0.01" value="0.88">
+                    </div>
+                </div>
+
+                <div class="row-between">
+                    <div class="ctrl-row" style="flex:1;" data-midi-id="audioXfade">
+                        <div class="ctrl-lbl">
+                            <span>AUDIO -> A/B PUNCH MODULATION <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblAudioXfade">65%</span>
+                        </div>
+                        <input type="range" id="ctrlAudioXfade" class="cyan-rng" min="0" max="1" step="0.01" value="0.65">
+                    </div>
+                    <button id="btnNeonEdge" class="act-cyan" style="margin-top:8px;" title="Draw crisp neon contour along Luma/Motion cutout edge">NEON EDGE</button>
+                    <button id="btnInvertKey" style="margin-top:8px;" title="Invert Key Polarity">INV KEY</button>
+                </div>
+            </section>
+
+            <!-- =========================================================
+                 03 // PSYCHEDELIC VIDEO DELAY TUNNEL & CHRONO-RGB
+                 ========================================================= -->
+            <section class="mod-box">
+                <div class="mod-hdr">
+                    <span class="t-acid">03 // PSYCHEDELIC VIDEO DELAY & CHRONO-RGB</span>
+                    <button id="btnPanicClear" data-midi-id="panicClear" style="padding:1px 5px;font-size:9px;" title="Clear Feedback Buffer">PANIC / FLUSH</button>
+                </div>
+
+                <div class="ctrl-row" data-midi-id="delayFb">
+                    <div class="ctrl-lbl">
+                        <span><strong>DELAY FEEDBACK TAIL</strong> <span class="cc-badge"></span></span>
+                        <span class="val-num" id="lblDelayFb">85%</span>
+                    </div>
+                    <input type="range" id="ctrlDelayFb" min="0" max="0.97" step="0.01" value="0.85">
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="tunnelZoom">
+                        <div class="ctrl-lbl">
+                            <span>TUNNEL ZOOM <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblTunnelZoom">+2.4%</span>
+                        </div>
+                        <input type="range" id="ctrlTunnelZoom" min="-0.06" max="0.08" step="0.002" value="0.024">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="subZoom">
+                        <div class="ctrl-lbl">
+                            <span>SUB -> ZOOM PUNCH <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblSubZoom">60%</span>
+                        </div>
+                        <input type="range" id="ctrlSubZoom" class="acid-rng" min="0" max="1" step="0.01" value="0.60">
+                    </div>
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="vortexSpin">
+                        <div class="ctrl-lbl">
+                            <span>VORTEX + MID SPIN <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblVortexSpin">1.1°</span>
+                        </div>
+                        <input type="range" id="ctrlVortexSpin" min="-8" max="8" step="0.1" value="1.1">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="xyDrift">
+                        <div class="ctrl-lbl">
+                            <span>XY ANALOG DRIFT <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblXyDrift">20%</span>
+                        </div>
+                        <input type="range" id="ctrlXyDrift" min="0" max="1" step="0.01" value="0.20">
+                    </div>
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="acidHue">
+                        <div class="ctrl-lbl">
+                            <span>ACID HUE CASCADE <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblAcidHue">16°</span>
+                        </div>
+                        <input type="range" id="ctrlAcidHue" class="cyan-rng" min="0" max="45" step="0.5" value="16">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="lumaFloor">
+                        <div class="ctrl-lbl">
+                            <span>LUMA DECAY GATE <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblLumaFloor">22%</span>
+                        </div>
+                        <input type="range" id="ctrlLumaFloor" min="0.02" max="0.50" step="0.01" value="0.22">
+                    </div>
+                </div>
+
+                <div class="ctrl-row" data-midi-id="chronoRgb">
+                    <div class="ctrl-lbl">
+                        <span><strong>CHRONO-RGB TIME-SLIT</strong> (24-FR RING DELAY) <span class="cc-badge"></span></span>
+                        <span class="val-num" id="lblChronoRgb">3 FR</span>
+                    </div>
+                    <input type="range" id="ctrlChronoRgb" class="cyan-rng" min="0" max="11" step="1" value="3">
+                </div>
+            </section>
+
+            <!-- =========================================================
+                 04 // CONCRETE GLITCH MATRIX
+                 ========================================================= -->
+            <section class="mod-box">
+                <div class="mod-hdr">
+                    <span class="t-amber">04 // CONCRETE GLITCH MATRIX</span>
+                    <span class="t-dim">POST-DELAY</span>
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="fxSlice">
+                        <div class="ctrl-lbl">
+                            <span>SLICE TEAR / SHIFT <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblSlice">32%</span>
+                        </div>
+                        <input type="range" id="ctrlSlice" min="0" max="1" step="0.01" value="0.32">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="fxRgbSplit">
+                        <div class="ctrl-lbl">
+                            <span>RGB CHANNEL SPLIT <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblRgbSplit">28%</span>
+                        </div>
+                        <input type="range" id="ctrlRgbSplit" class="cyan-rng" min="0" max="1" step="0.01" value="0.28">
+                    </div>
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="fxSmear">
+                        <div class="ctrl-lbl">
+                            <span>PIXEL SMEAR / SORT <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblSmear">22%</span>
+                        </div>
+                        <input type="range" id="ctrlSmear" min="0" max="1" step="0.01" value="0.22">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="fxCrush">
+                        <div class="ctrl-lbl">
+                            <span>BITCRUSH & SCANLINE <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblCrush">16%</span>
+                        </div>
+                        <input type="range" id="ctrlCrush" class="acid-rng" min="0" max="1" step="0.01" value="0.16">
+                    </div>
+                </div>
+
+                <div class="g-3">
+                    <button id="btnPeakInvert" data-midi-id="peakInvert">PEAK INVERT</button>
+                    <button id="btnFreeze" data-midi-id="freeze">FREEZE VID</button>
+                    <button id="btnBypass" data-midi-id="bypass">[B] BYPASS</button>
+                </div>
+            </section>
+
+            <!-- =========================================================
+                 05 // AUDIO REACTOR, LIVE CAPTURE & STANDALONE EXPORT
+                 ========================================================= -->
+            <section class="mod-box">
+                <div class="mod-hdr">
+                    <span class="t-cyan">05 // AUDIO REACTOR & DEPLOY I/O</span>
+                    <span id="audioModeLabel" class="t-dim">IDLE</span>
+                </div>
+
+                <div class="g-3">
+                    <button id="btnAudioMic">RAW MIC / LINE</button>
+                    <button id="btnAudioFile">LOAD TRACK</button>
+                    <button id="btnDubSynth" title="124 BPM Industrial Dub-Techno Test Beat">[SPC] DUB SYNTH</button>
+                </div>
+                <input type="file" id="fileAudioTrack" accept="audio/*" class="hidden">
+
+                <div id="audioDevRow" class="row hidden">
+                    <select id="audioDeviceSelect"></select>
+                </div>
+
+                <div id="trackTransport" class="hidden" style="background:#0c0c10;border:1px solid var(--border);padding:5px;">
+                    <div class="row-between" style="margin-bottom:3px;">
+                        <span id="trackTitle" style="color:var(--amber);font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px;">TRACK</span>
+                        <span id="trackClock" class="t-dim" style="font-size:9px;">0:00 / 0:00</span>
+                    </div>
+                    <input type="range" id="trackSeek" min="0" max="100" step="0.1" value="0">
+                    <div class="row" style="margin-top:3px;">
+                        <button id="btnTrackPlay" class="act-amber" style="flex:1;">[SPACE] PLAY / PAUSE</button>
+                        <button id="btnTrackLoop" class="act-cyan">LOOP</button>
+                    </div>
+                </div>
+
+                <div class="g-2">
+                    <div class="ctrl-row" data-midi-id="inGain">
+                        <div class="ctrl-lbl">
+                            <span>INPUT GAIN <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblGain">1.8x</span>
+                        </div>
+                        <input type="range" id="ctrlGain" min="0.3" max="5.0" step="0.05" value="1.8">
+                    </div>
+                    <div class="ctrl-row" data-midi-id="atkThresh">
+                        <div class="ctrl-lbl">
+                            <span>BEAT THRESHOLD <span class="cc-badge"></span></span>
+                            <span class="val-num" id="lblThresh">30%</span>
+                        </div>
+                        <input type="range" id="ctrlThresh" class="acid-rng" min="0.08" max="0.85" step="0.01" value="0.30">
+                    </div>
+                </div>
+
+                <div class="g-3" style="border-top:1px solid var(--border);padding-top:5px;">
+                    <button id="btnSnapPng">PNG SNAP</button>
+                    <button id="btnRecWebm"><span id="recBtnLabel">● REC WEBM</span></button>
+                    <button id="btnExportSelf" class="act-acid" title="Download ready-to-host index.html">SAVE .HTML</button>
+                </div>
+            </section>
+
+        </div>
+    </aside>
+
+    <!-- HIDDEN WORKING MEDIA ELEMENTS -->
+    <video id="camVideo" playsinline autoplay muted class="hidden"></video>
+    <video id="uploadVideoA" playsinline autoplay loop muted class="hidden"></video>
+    <audio id="audioPlayer" crossorigin="anonymous" loop class="hidden"></audio>
+
+    <script>
+    /**
+     * =========================================================================
+     * KINETIC // DUB_VISION v3
+     * Crisp Camera + Multi-Archive Random Image Mixer, Psychedelic Video Delay,
+     * 24-Frame Chrono-RGB Slit & Audio-Reactive Glitch VJ Instrument
+     * =========================================================================
+     */
+    (() => {
+        'use strict';
+
+        // ---------------------------------------------------------------------
+        // 1. CENTRAL SYNTHESIS & PERFORMANCE STATE
+        // ---------------------------------------------------------------------
+        const state = {
+            resHeight: 540, // Default CRISP 960x540
+            hudVisible: true,
+            freeze: false,
+            bypass: false,
+
+            // Deck A: 'grid' | 'camera' | 'imageA' | 'videoA'
+            deckAMode: 'grid',
+            mirrorA: true,
+            camContrast: 1.15,
+
+            // Deck B: 'omni' | 'picsum' | 'wikiwild' | 'wikicurated' | 'artic' | 'nasa' | 'cctv' | 'local'
+            deckBPool: 'omni',
+            includeCctvInOmni: false,
+            wikiCuratedQuery: '__ALL__',
+            customCamUrl: '',
+            holdDeckB: false,
+            beatPullB: true,
+            autoCycleSec: 0,
+            pullCooldownSec: 0.75,
+            lastPullTime: 0,
+            lastAutoCycleTime: 0,
+
+            // Crisp A/B Mixer: 'hardluma' | 'motion' | 'slicegrid' | 'inject' | 'beatcut' | 'contrast'
+            mixMode: 'hardluma',
+            swapAB: false,
+            xfade: 0.55,
+            fgClarity: 0.58,   // Keeps dry crisp foreground readable over wet delay feedback!
+            keyThresh: 0.44,
+            edgeSharp: 0.88,
+            neonEdge: true,
+            invertKey: false,
+            audioXfade: 0.65,
+            beatCutState: false,
+
+            // Psychedelic Video Delay & Chrono-RGB
+            delayFb: 0.85,
+            tunnelZoom: 0.024,
+            subZoom: 0.60,
+            vortexSpin: 1.1,
+            xyDrift: 0.20,
+            acidHue: 16.0,
+            lumaFloor: 0.22,
+            chronoRgb: 3,
+
+            // Concrete Glitch Matrix
+            fxSlice: 0.32,
+            fxRgbSplit: 0.28,
+            fxSmear: 0.22,
+            fxCrush: 0.16,
+            peakInvert: false,
+
+            // 4-Band Audio Reactor
+            audioMode: 'none', // 'none' | 'mic' | 'file' | 'dub'
+            gain: 1.8,
+            thresh: 0.30,
+            bands: { sub: 0, low: 0, mid: 0, high: 0, attack: false, snareAtk: false, transient: 0 },
+            prevSubEnergy: 0,
+            prevHighEnergy: 0,
+            xfadeEnvelope: 0,
+
+            // MIDI & Recording
+            midiLearnActive: false,
+            armedMidiTarget: null,
+            midiMap: {},
+            isRecording: false,
+            projectorWin: null
+        };
+
+        // ---------------------------------------------------------------------
+        // 2. HIGH-CLARITY CANVAS PIPELINE, MOTION BUFFER & 24-FR RING BUFFER
+        // ---------------------------------------------------------------------
+        const outputCanvas = document.getElementById('outputCanvas');
+        const outCtx = outputCanvas.getContext('2d', { alpha: false });
+
+        const monCanvasA = document.getElementById('monCanvasA');
+        const monCtxA = monCanvasA.getContext('2d', { alpha: false });
+        const monCanvasB = document.getElementById('monCanvasB');
+        const monCtxB = monCanvasB.getContext('2d', { alpha: false });
+
+        const deckACanvas = document.createElement('canvas');
+        const deckACtx = deckACanvas.getContext('2d', { willReadFrequently: true });
+
+        const deckBCanvas = document.createElement('canvas');
+        const deckBCtx = deckBCanvas.getContext('2d', { willReadFrequently: true });
+
+        // Crisp Dry Mixed Frame (pre-delay)
+        const dryMixCanvas = document.createElement('canvas');
+        const dryMixCtx = dryMixCanvas.getContext('2d', { willReadFrequently: true });
+
+        // Motion Detection Buffers (previous Deck A luma + decaying motion mask)
+        let prevLumaA = null;
+        let motionMaskBuf = null;
+
+        // Analog Dub Delay Feedback Double-Buffers
+        const feedbackCanvas = document.createElement('canvas');
+        const feedbackCtx = feedbackCanvas.getContext('2d', { willReadFrequently: true });
+
+        const feedbackNextCanvas = document.createElement('canvas');
+        const feedbackNextCtx = feedbackNextCanvas.getContext('2d');
+
+        // Final Compositing & Glitch Canvas
+        const compCanvas = document.createElement('canvas');
+        const compCtx = compCanvas.getContext('2d', { willReadFrequently: true });
+
+        // 24-Frame Circular Ring Buffer for Chrono-RGB Time-Slit
+        const RING_SIZE = 24;
+        const ringFrames = [];
+        let ringWriteIdx = 0;
+        for (let i = 0; i < RING_SIZE; i++) {
+            const c = document.createElement('canvas');
+            ringFrames.push({ canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }) });
+        }
+
+        function updatePipelineResolution() {
+            const vw = window.innerWidth || 1280;
+            const vh = window.innerHeight || 720;
+            outputCanvas.width = vw;
+            outputCanvas.height = vh;
+
+            const aspect = vw / Math.max(1, vh);
+            const ph = state.resHeight;
+            const pw = Math.max(320, Math.round(ph * aspect));
+
+            const savedFb = document.createElement('canvas');
+            savedFb.width = feedbackCanvas.width || pw;
+            savedFb.height = feedbackCanvas.height || ph;
+            if (feedbackCanvas.width > 0) savedFb.getContext('2d').drawImage(feedbackCanvas, 0, 0);
+
+            [deckACanvas, deckBCanvas, dryMixCanvas, feedbackCanvas, feedbackNextCanvas, compCanvas].forEach(c => {
+                c.width = pw;
+                c.height = ph;
+            });
+
+            prevLumaA = new Uint8Array(pw * ph);
+            motionMaskBuf = new Float32Array(pw * ph);
+
+            ringFrames.forEach(rf => {
+                rf.canvas.width = pw;
+                rf.canvas.height = ph;
+                rf.ctx.fillStyle = '#000';
+                rf.ctx.fillRect(0, 0, pw, ph);
+            });
+
+            feedbackCtx.fillStyle = '#000';
+            feedbackCtx.fillRect(0, 0, pw, ph);
+            feedbackCtx.drawImage(savedFb, 0, 0, pw, ph);
+        }
+
+        window.addEventListener('resize', updatePipelineResolution);
+
+        // ---------------------------------------------------------------------
+        // 3. NON-INTRUSIVE HARDWARE TOASTS
+        // ---------------------------------------------------------------------
+        let toastTimer = null;
+        function toast(title, msg, isWarn = false) {
+            const box = document.getElementById('toastBox');
+            const tEl = document.getElementById('toastTitle');
+            const mEl = document.getElementById('toastMsg');
+            tEl.textContent = title;
+            tEl.style.color = isWarn ? '#ff3333' : 'var(--amber)';
+            box.style.borderLeftColor = isWarn ? '#ff3333' : 'var(--amber)';
+            mEl.textContent = msg;
+            box.classList.add('visible');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => box.classList.remove('visible'), 3400);
+        }
+
+        // ---------------------------------------------------------------------
+        // 4. DECK A: LIVE CAMERA (WITH CONTRAST TRIM), LOCAL & SYNTH GEOMETRY
+        // ---------------------------------------------------------------------
+        const camVideo = document.getElementById('camVideo');
+        const uploadVideoA = document.getElementById('uploadVideoA');
+        let uploadImageA = null;
+        let camStream = null;
+
+        async function startCameraA(deviceId = null) {
+            try {
+                if (camStream) camStream.getTracks().forEach(t => t.stop());
+                const constraints = {
+                    video: deviceId
+                        ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                        : { width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: false
+                };
+                camStream = await navigator.mediaDevices.getUserMedia(constraints);
+                camVideo.srcObject = camStream;
+                await camVideo.play();
+                state.deckAMode = 'camera';
+                updateDeckAButtons('btnDeckACam');
+                document.getElementById('camSelectRow').classList.remove('hidden');
+                document.getElementById('monLabelA').textContent = 'LIVE CAMERA';
+                await refreshMediaDevices();
+                const settings = camStream.getVideoTracks()[0]?.getSettings();
+                if (settings?.deviceId) document.getElementById('videoDeviceSelect').value = settings.deviceId;
+                toast('DECK A: LIVE CAMERA', 'High-clarity camera active. Silhouette & Motion modes ready!');
+            } catch (err) {
+                toast('CAMERA ACCESS BLOCKED', err.message || 'Requires HTTPS or localhost permission.', true);
+            }
+        }
+
+        function loadFileToDeckA(file) {
+            if (!file) return;
+            if (file.type.startsWith('video/')) {
+                uploadVideoA.src = URL.createObjectURL(file);
+                uploadVideoA.play();
+                state.deckAMode = 'videoA';
+                updateDeckAButtons('btnDeckAUpload');
+                document.getElementById('monLabelA').textContent = file.name.slice(0, 18).toUpperCase();
+                toast('DECK A: VIDEO LOOP', file.name);
+            } else if (file.type.startsWith('image/')) {
+                const img = new Image();
+                img.onload = () => {
+                    uploadImageA = img;
+                    state.deckAMode = 'imageA';
+                    updateDeckAButtons('btnDeckAUpload');
+                    document.getElementById('monLabelA').textContent = file.name.slice(0, 18).toUpperCase();
+                    toast('DECK A: STATIC IMAGE', `${file.name} (${img.width}x${img.height})`);
+                };
+                img.src = URL.createObjectURL(file);
+            }
+        }
+
+        function updateDeckAButtons(activeId) {
+            ['btnDeckACam', 'btnDeckAUpload', 'btnDeckAGrid'].forEach(id => {
+                document.getElementById(id).classList.toggle('act-amber', id === activeId);
+            });
+            if (state.deckAMode !== 'camera') {
+                document.getElementById('camSelectRow').classList.add('hidden');
+            }
+        }
+
+        function drawCoverMedia(ctx, media, mediaW, mediaH, dstW, dstH, mirror = false, contrast = 1) {
+            const sAsp = mediaW / Math.max(1, mediaH);
+            const dAsp = dstW / Math.max(1, dstH);
+            let dw, dh, dx, dy;
+            if (sAsp > dAsp) {
+                dh = dstH; dw = dstH * sAsp; dx = (dstW - dw) * 0.5; dy = 0;
+            } else {
+                dw = dstW; dh = dstW / sAsp; dx = 0; dy = (dstH - dh) * 0.5;
+            }
+            ctx.save();
+            if (Math.abs(contrast - 1) > 0.03) {
+                ctx.filter = `contrast(${Math.round(contrast * 100)}%)`;
+            }
+            if (mirror) {
+                ctx.translate(dstW, 0);
+                ctx.scale(-1, 1);
+            }
+            ctx.drawImage(media, dx, dy, dw, dh);
+            ctx.restore();
+        }
+
+        // High-contrast moving architectural silhouette & reticle for testing crisp luma/motion keying without a webcam
+        function renderSynthGeometryA(ctx, w, h, now) {
+            const t = now * 0.001;
+            const { sub, low, mid, high, attack } = state.bands;
+
+            ctx.fillStyle = '#030305';
+            ctx.fillRect(0, 0, w, h);
+
+            const cx = w * 0.5 + Math.sin(t * 1.1) * (w * 0.12);
+            const cy = h * 0.5 + Math.cos(t * 0.85) * (h * 0.08);
+
+            // Bold filled high-contrast monoliths (ideal for razor Luma Key & Motion Mask!)
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(t * 0.35 + (attack ? 0.18 : 0));
+
+            const outerR = Math.min(w, h) * (0.28 + sub * 0.16);
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            for (let i = 0; i < 6; i++) {
+                const a = (i / 6) * Math.PI * 2;
+                const rad = outerR * (i % 2 === 0 ? 1.0 : 0.56 + mid * 0.35);
+                const px = Math.cos(a) * rad;
+                const py = Math.sin(a) * rad;
+                if (i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.fill();
+
+            // Inner black void cutout
+            ctx.fillStyle = '#030305';
+            const innerR = outerR * 0.48;
+            ctx.fillRect(-innerR, -innerR, innerR * 2, innerR * 2);
+
+            // Crisp oscilloscope ring
+            ctx.strokeStyle = attack ? '#ff5500' : '#00e5ff';
+            ctx.lineWidth = 4 + low * 5;
+            ctx.strokeRect(-outerR * 1.05, -outerR * 0.65, outerR * 2.1, outerR * 1.3);
+            ctx.restore();
+
+            // Moving vertical scanner bar (triggers Motion Punch cleanly)
+            const scanX = ((t * 0.38) % 1) * w;
+            ctx.fillStyle = `rgba(255, 184, 0, ${(0.55 + high * 0.45).toFixed(2)})`;
+            ctx.fillRect(scanX - 10, 0, 20, h);
+        }
+
+        function renderDeckA(now) {
+            const w = deckACanvas.width;
+            const h = deckACanvas.height;
+
+            if (state.deckAMode === 'camera' && camVideo.readyState >= 2) {
+                drawCoverMedia(deckACtx, camVideo, camVideo.videoWidth || 1280, camVideo.videoHeight || 720, w, h, state.mirrorA, state.camContrast);
+            } else if (state.deckAMode === 'videoA' && uploadVideoA.readyState >= 2) {
+                drawCoverMedia(deckACtx, uploadVideoA, uploadVideoA.videoWidth || 1280, uploadVideoA.videoHeight || 720, w, h, false, state.camContrast);
+            } else if (state.deckAMode === 'imageA' && uploadImageA) {
+                drawCoverMedia(deckACtx, uploadImageA, uploadImageA.naturalWidth, uploadImageA.naturalHeight, w, h, false, state.camContrast);
+            } else {
+                renderSynthGeometryA(deckACtx, w, h, now);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 5. MASSIVELY EXPANDED RANDOM IMAGE ENGINE (4-SLOT PRELOADER)
+        // ---------------------------------------------------------------------
+        const WIKI_CURATED_THEMES = [
+            'street photography|documentary photography|night photography',
+            'brutalist architecture|industrial plant|concrete bunker',
+            'kodachrome|35mm film photograph|vintage snapshot',
+            'cathode ray|oscilloscope|mainframe computer|circuit board',
+            'jellyfish|scanning electron microscope|bioluminescence',
+            'chest radiograph|thermography|weather radar'
+        ];
+
+        const ARTIC_QUERIES = [
+            'surrealism', 'photograph', 'woodblock print', 'abstract',
+            'architecture', 'portrait', 'etching', 'night', 'geometric', 'landscape'
+        ];
+
+        const NASA_QUERIES = [
+            'nebula', 'apollo film', 'saturn cassini', 'jupiter juno',
+            'galaxy hubble', 'solar flare', 'astronaut spacewalk', 'moon crater'
+        ];
+
+        const NOAA_FEEDS = [
+            'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/GEOCOLOR/678x678.jpg',
+            'https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/GEOCOLOR/678x678.jpg',
+            'https://cdn.star.nesdis.noaa.gov/GOES16/ABI/FD/13/678x678.jpg'
+        ];
+
+        const FINNISH_CCTV_PRESETS = [
+            'C0150201', 'C0450701', 'C0150700', 'C0250401', 'C0450801',
+            'C0850601', 'C1250101', 'C0151200', 'C0450401', 'C0350901'
+        ];
+        let discoveredCctvUrls = [];
+        let cctvDiscoveryTried = false;
+
+        // Cached metadata pools so API searches yield instant bursts of varied URLs
+        let cachedArticUrls = [];
+        let cachedNasaUrls = [];
+        const localPoolUrls = [];
+        let localPoolCursor = 0;
+
+        const MAX_QUEUE = 4;
+        const deckBQueue = []; // { canvas, label }
+        let activeFetches = 0;
+        let currentDeckBFrame = null;
+        let pullGeneration = 0;
+
+        // High-detail Procedural Editorial / Archival Test Plate (guaranteed offline fallback)
+        function createProceduralPlate(tagText = 'SYNTH_PLATE') {
+            const c = document.createElement('canvas');
+            c.width = 960;
+            c.height = 540;
+            const ctx = c.getContext('2d');
+
+            ctx.fillStyle = '#09090d';
+            ctx.fillRect(0, 0, c.width, c.height);
+
+            const pal = ['#ff5500', '#00e5ff', '#ffb800', '#f0f0f5'];
+            for (let i = 0; i < 18; i++) {
+                ctx.fillStyle = pal[i % pal.length];
+                const x = (Math.random() * c.width) | 0;
+                const y = (Math.random() * c.height) | 0;
+                const w = 30 + ((Math.random() * 220) | 0);
+                const h = 16 + ((Math.random() * 180) | 0);
+                if (i % 3 === 0) ctx.fillRect(x, y, w, h);
+                else {
+                    ctx.strokeStyle = pal[i % pal.length];
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(x, y, w, h);
+                }
+            }
+            ctx.fillStyle = '#09090d';
+            ctx.fillRect(36, 36, 460, 52);
+            ctx.strokeStyle = '#ff5500';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(36, 36, 460, 52);
+            ctx.fillStyle = '#ececf2';
+            ctx.font = 'bold 20px monospace';
+            ctx.fillText(`PLATE // ${tagText}`, 52, 69);
+            return { canvas: c, label: tagText };
+        }
+
+        // Strict CORS-clean image loader with automatic wsrv.nl proxy retry + getImageData verification
+        function loadCorsCleanCanvas(rawUrl, label, allowProxyRetry = true) {
+            return new Promise((resolve) => {
+                const attempt = (urlToLoad, isRetry) => {
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    let settled = false;
+
+                    const timer = setTimeout(() => {
+                        if (settled) return;
+                        settled = true;
+                        if (!isRetry && allowProxyRetry) {
+                            attempt(`https://wsrv.nl/?url=${encodeURIComponent(rawUrl)}&w=1280&output=jpg`, true);
+                        } else {
+                            resolve(null);
+                        }
+                    }, 6500);
+
+                    img.onload = () => {
+                        if (settled) return;
+                        clearTimeout(timer);
+                        settled = true;
+                        try {
+                            if ((img.naturalWidth || 0) < 64 || (img.naturalHeight || 0) < 64) {
+                                resolve(null);
+                                return;
+                            }
+                            const c = document.createElement('canvas');
+                            c.width = Math.min(1280, img.naturalWidth);
+                            c.height = Math.min(800, img.naturalHeight);
+                            const cctx = c.getContext('2d');
+                            cctx.drawImage(img, 0, 0, c.width, c.height);
+                            cctx.getImageData(0, 0, 1, 1); // Verify non-tainted!
+                            resolve({ canvas: c, label });
+                        } catch (_) {
+                            if (!isRetry && allowProxyRetry) {
+                                attempt(`https://wsrv.nl/?url=${encodeURIComponent(rawUrl)}&w=1280&output=jpg`, true);
+                            } else {
+                                resolve(null);
+                            }
+                        }
+                    };
+
+                    img.onerror = () => {
+                        if (settled) return;
+                        clearTimeout(timer);
+                        settled = true;
+                        if (!isRetry && allowProxyRetry) {
+                            attempt(`https://wsrv.nl/?url=${encodeURIComponent(rawUrl)}&w=1280&output=jpg`, true);
+                        } else {
+                            resolve(null);
+                        }
+                    };
+
+                    img.src = urlToLoad;
+                };
+                attempt(rawUrl, false);
+            });
+        }
+
+        // Source 2: Picsum HD Random Photography
+        async function pullPicsumPhoto() {
+            const seed = `${Date.now()}_${Math.floor(Math.random() * 999999)}`;
+            return loadCorsCleanCanvas(`https://picsum.photos/1280/720?random=${seed}`, 'PICSUM HD PHOTO');
+        }
+
+        // Source 3: Wikimedia Wild Random (Pure unpredictable real-world files)
+        async function pullWikimediaWild() {
+            try {
+                const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=random&grnnamespace=6&grnlimit=12&prop=imageinfo&iiprop=url|mime&iiurlwidth=1280&format=json&origin=*`;
+                const res = await fetch(api);
+                const json = await res.json();
+                const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+                const valid = pages.filter(p => {
+                    const info = p.imageinfo?.[0];
+                    if (!info?.mime) return false;
+                    const m = info.mime.toLowerCase();
+                    return (m.includes('jpeg') || m.includes('png') || m.includes('webp')) && !m.includes('svg');
+                });
+                if (valid.length > 0) {
+                    const pick = valid[Math.floor(Math.random() * valid.length)];
+                    const info = pick.imageinfo[0];
+                    const cleanTitle = (pick.title || 'WIKI WILD').replace(/^File:/i, '').slice(0, 22).toUpperCase();
+                    return loadCorsCleanCanvas(info.thumburl || info.url, `WIKI: ${cleanTitle}`);
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        // Source 4: Wikimedia Curated Photography & Archives
+        async function pullWikimediaCurated() {
+            try {
+                const group = state.wikiCuratedQuery === '__ALL__'
+                    ? WIKI_CURATED_THEMES[Math.floor(Math.random() * WIKI_CURATED_THEMES.length)]
+                    : state.wikiCuratedQuery;
+                const terms = group.split('|');
+                const term = terms[Math.floor(Math.random() * terms.length)];
+                const offset = Math.floor(Math.random() * 60);
+                const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(term + ' filetype:bitmap')}&gsrlimit=14&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime&iiurlwidth=1280&format=json&origin=*`;
+                const res = await fetch(api);
+                const json = await res.json();
+                const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+                const valid = pages.filter(p => {
+                    const m = p.imageinfo?.[0]?.mime || '';
+                    return m.includes('jpeg') || m.includes('png') || m.includes('webp');
+                });
+                if (valid.length > 0) {
+                    const pick = valid[Math.floor(Math.random() * valid.length)];
+                    const info = pick.imageinfo[0];
+                    return loadCorsCleanCanvas(info.thumburl || info.url, `ARCHIVE: ${term.toUpperCase().slice(0, 16)}`);
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        // Source 5: Art Institute of Chicago Public-Domain IIIF Open Art & Photography
+        async function pullChicagoFineArt() {
+            try {
+                if (cachedArticUrls.length < 4) {
+                    const q = ARTIC_QUERIES[Math.floor(Math.random() * ARTIC_QUERIES.length)];
+                    const page = 1 + Math.floor(Math.random() * 12);
+                    const api = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(q)}&query[term][is_public_domain]=true&fields=id,title,image_id&limit=18&page=${page}`;
+                    const res = await fetch(api);
+                    const json = await res.json();
+                    if (Array.isArray(json?.data)) {
+                        json.data.forEach(item => {
+                            if (item.image_id) {
+                                cachedArticUrls.push({
+                                    url: `https://www.artic.edu/iiif/2/${item.image_id}/full/843,/0/default.jpg`,
+                                    label: `ART: ${(item.title || q).slice(0, 18).toUpperCase()}`
+                                });
+                            }
+                        });
+                    }
+                }
+                if (cachedArticUrls.length > 0) {
+                    const idx = Math.floor(Math.random() * cachedArticUrls.length);
+                    const pick = cachedArticUrls.splice(idx, 1)[0];
+                    return loadCorsCleanCanvas(pick.url, pick.label);
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        // Source 6: NASA Space & Planetary Photography + NOAA Live Earth Discs
+        async function pullNasaSpace() {
+            if (Math.random() < 0.22) {
+                const feed = NOAA_FEEDS[Math.floor(Math.random() * NOAA_FEEDS.length)];
+                return loadCorsCleanCanvas(`${feed}?t=${Math.floor(Date.now() / 60000)}`, 'NOAA LIVE EARTH');
+            }
+            try {
+                if (cachedNasaUrls.length < 4) {
+                    const q = NASA_QUERIES[Math.floor(Math.random() * NASA_QUERIES.length)];
+                    const api = `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=image&page_size=24`;
+                    const res = await fetch(api);
+                    const json = await res.json();
+                    const items = json?.collection?.items || [];
+                    items.forEach(it => {
+                        const href = it.links?.find(l => l.render === 'image')?.href;
+                        const title = it.data?.[0]?.title || q;
+                        if (href) {
+                            cachedNasaUrls.push({
+                                url: href,
+                                label: `NASA: ${title.slice(0, 18).toUpperCase()}`
+                            });
+                        }
+                    });
+                }
+                if (cachedNasaUrls.length > 0) {
+                    const idx = Math.floor(Math.random() * cachedNasaUrls.length);
+                    const pick = cachedNasaUrls.splice(idx, 1)[0];
+                    return loadCorsCleanCanvas(pick.url, pick.label);
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        // Source 7: Live Road & Night CCTV (Digitraffic Finland)
+        async function pullLiveCctv() {
+            if (!cctvDiscoveryTried) {
+                cctvDiscoveryTried = true;
+                fetch('https://tie.digitraffic.fi/api/weathercam/v1/stations', { mode: 'cors' })
+                    .then(r => r.ok ? r.json() : null)
+                    .then(data => {
+                        if (!data?.features) return;
+                        const urls = [];
+                        for (let i = 0; i < Math.min(85, data.features.length); i++) {
+                            const presets = data.features[i]?.properties?.presets;
+                            if (Array.isArray(presets)) {
+                                presets.forEach(p => { if (p.id) urls.push(`https://weathercam.digitraffic.fi/${p.id}.jpg`); });
+                            }
+                        }
+                        if (urls.length > 10) discoveredCctvUrls = urls;
+                    }).catch(() => {});
+            }
+            const baseUrl = discoveredCctvUrls.length > 0
+                ? discoveredCctvUrls[Math.floor(Math.random() * discoveredCctvUrls.length)]
+                : `https://weathercam.digitraffic.fi/${FINNISH_CCTV_PRESETS[Math.floor(Math.random() * FINNISH_CCTV_PRESETS.length)]}.jpg`;
+            return loadCorsCleanCanvas(`${baseUrl}?t=${Date.now()}_${(Math.random() * 999) | 0}`, 'LIVE ROAD CCTV');
+        }
+
+        // Master Candidate Resolver with Omni-Mix Weighted Shuffle & Automatic Fallback Chain
+        async function fetchNextCandidateForDeckB() {
+            const pool = state.deckBPool;
+            let result = null;
+
+            if (pool === 'omni') {
+                // Rich diverse shuffle: Picsum HD Photos + Wiki Wild + Wiki Curated + Chicago Fine Art + NASA (+ optional CCTV)
+                const bag = [
+                    pullPicsumPhoto, pullPicsumPhoto,
+                    pullWikimediaWild, pullWikimediaWild,
+                    pullWikimediaCurated, pullWikimediaCurated,
+                    pullChicagoFineArt,
+                    pullNasaSpace
+                ];
+                if (state.includeCctvInOmni) bag.push(pullLiveCctv);
+                const chosenFn = bag[Math.floor(Math.random() * bag.length)];
+                result = await chosenFn();
+                if (!result) result = await pullPicsumPhoto();
+            } else if (pool === 'picsum') {
+                result = await pullPicsumPhoto();
+            } else if (pool === 'wikiwild') {
+                result = await pullWikimediaWild() || await pullPicsumPhoto();
+            } else if (pool === 'wikicurated') {
+                result = await pullWikimediaCurated() || await pullWikimediaWild();
+            } else if (pool === 'artic') {
+                result = await pullChicagoFineArt() || await pullWikimediaCurated();
+            } else if (pool === 'nasa') {
+                result = await pullNasaSpace() || await pullPicsumPhoto();
+            } else if (pool === 'cctv') {
+                result = await pullLiveCctv();
+            } else if (pool === 'local') {
+                if (state.customCamUrl.trim()) {
+                    const raw = state.customCamUrl.trim();
+                    const sep = raw.includes('?') ? '&' : '?';
+                    result = await loadCorsCleanCanvas(`${raw}${sep}_cb=${Date.now()}`, 'CUSTOM URL');
+                } else if (localPoolUrls.length > 0) {
+                    const url = localPoolUrls[localPoolCursor % localPoolUrls.length];
+                    localPoolCursor++;
+                    result = await loadCorsCleanCanvas(url, `LOCAL #${localPoolCursor}`, false);
+                } else {
+                    return createProceduralPlate('DROP LOCAL IMAGES');
+                }
+            }
+
+            return result || await pullPicsumPhoto() || createProceduralPlate('OFFLINE SYNTH');
+        }
+
+        function updateQueueStripUI() {
+            for (let i = 0; i < MAX_QUEUE; i++) {
+                const slot = document.getElementById(`qSlot${i}`);
+                const tag = i === 0 ? 'NEXT' : `+${i + 1}`;
+                slot.innerHTML = '';
+                if (deckBQueue[i]) {
+                    slot.classList.add('ready');
+                    const thumb = document.createElement('canvas');
+                    thumb.width = 96;
+                    thumb.height = 54;
+                    thumb.getContext('2d').drawImage(deckBQueue[i].canvas, 0, 0, 96, 54);
+                    slot.appendChild(thumb);
+                } else {
+                    slot.classList.remove('ready');
+                    const sp = document.createElement('span');
+                    sp.textContent = 'LOAD..';
+                    slot.appendChild(sp);
+                }
+                const tSpan = document.createElement('span');
+                tSpan.className = 'q-slot-tag';
+                tSpan.textContent = tag;
+                slot.appendChild(tSpan);
+            }
+            if (currentDeckBFrame) {
+                document.getElementById('monLabelB').textContent = currentDeckBFrame.label;
+            }
+        }
+
+        function refillDeckBQueue() {
+            const gen = pullGeneration;
+            while (deckBQueue.length + activeFetches < MAX_QUEUE) {
+                activeFetches++;
+                fetchNextCandidateForDeckB().then(item => {
+                    activeFetches = Math.max(0, activeFetches - 1);
+                    if (gen !== pullGeneration) {
+                        refillDeckBQueue();
+                        return;
+                    }
+                    if (!currentDeckBFrame) {
+                        currentDeckBFrame = item;
+                    } else if (deckBQueue.length < MAX_QUEUE) {
+                        deckBQueue.push(item);
+                    }
+                    updateQueueStripUI();
+                    if (deckBQueue.length + activeFetches < MAX_QUEUE) {
+                        refillDeckBQueue();
+                    }
+                });
+            }
+        }
+
+        // Instant 0ms Cut to Next (or specific clicked preload slot)
+        function advanceDeckBFrame(fromAutoOrBeat = false, specificSlotIdx = 0) {
+            if (state.holdDeckB && fromAutoOrBeat) return;
+
+            const nowSec = performance.now() * 0.001;
+            if (fromAutoOrBeat && (nowSec - state.lastPullTime) < state.pullCooldownSec) {
+                return;
+            }
+            state.lastPullTime = nowSec;
+            state.lastAutoCycleTime = nowSec;
+
+            if (deckBQueue.length > specificSlotIdx) {
+                currentDeckBFrame = deckBQueue.splice(specificSlotIdx, 1)[0];
+                updateQueueStripUI();
+                refillDeckBQueue();
+            } else if (deckBQueue.length > 0) {
+                currentDeckBFrame = deckBQueue.shift();
+                updateQueueStripUI();
+                refillDeckBQueue();
+            } else {
+                refillDeckBQueue();
+            }
+        }
+
+        function resetAndReloadDeckBPool() {
+            pullGeneration++;
+            deckBQueue.length = 0;
+            updateQueueStripUI();
+            refillDeckBQueue();
+        }
+
+        function renderDeckB() {
+            const w = deckBCanvas.width;
+            const h = deckBCanvas.height;
+            if (!currentDeckBFrame) {
+                currentDeckBFrame = createProceduralPlate('OMNI BOOT');
+            }
+            drawCoverMedia(deckBCtx, currentDeckBFrame.canvas, currentDeckBFrame.canvas.width, currentDeckBFrame.canvas.height, w, h, false, 1);
+        }
+
+        // ---------------------------------------------------------------------
+        // 6. CRISP A/B MIXING ENGINE + PSYCHEDELIC DELAY + GLITCH PIPELINE
+        // ---------------------------------------------------------------------
+        function renderSynthPipeline(now) {
+            const w = compCanvas.width;
+            const h = compCanvas.height;
+            const nowSec = now * 0.001;
+
+            if (!state.freeze) {
+                renderDeckA(now);
+                renderDeckB();
+            }
+
+            // Update Live Mini-Monitors in Rack Header
+            monCtxA.drawImage(deckACanvas, 0, 0, monCanvasA.width, monCanvasA.height);
+            monCtxB.drawImage(deckBCanvas, 0, 0, monCanvasB.width, monCanvasB.height);
+
+            if (state.bypass) {
+                outCtx.imageSmoothingEnabled = true;
+                outCtx.drawImage(state.swapAB ? deckBCanvas : deckACanvas, 0, 0, outputCanvas.width, outputCanvas.height);
+                return;
+            }
+
+            const { sub, low, mid, high, attack, snareAtk, transient } = state.bands;
+
+            // Beat Trigger & Auto-Cycle Timer -> Flip Deck B Random Image
+            if (state.beatPullB && attack && sub > state.thresh * 0.95) {
+                advanceDeckBFrame(true);
+            } else if (state.autoCycleSec > 0 && (nowSec - state.lastAutoCycleTime) >= state.autoCycleSec) {
+                advanceDeckBFrame(true);
+            }
+
+            // Toggle Beat Hard-Cut Flip State on kicks
+            if (attack) state.beatCutState = !state.beatCutState;
+
+            // Audio-Modulated Balance Envelope
+            if (attack || sub > state.thresh) {
+                state.xfadeEnvelope = Math.min(1, Math.max(state.xfadeEnvelope, sub * state.audioXfade * 1.25));
+            } else {
+                state.xfadeEnvelope *= 0.87;
+            }
+
+            const srcACanvas = state.swapAB ? deckBCanvas : deckACanvas;
+            const srcBCanvas = state.swapAB ? deckACanvas : deckBCanvas;
+            const srcACtx = state.swapAB ? deckBCtx : deckACtx;
+            const srcBCtx = state.swapAB ? deckACtx : deckBCtx;
+
+            const modBalance = Math.min(1, Math.max(0, state.xfade + (state.xfadeEnvelope - 0.3) * state.audioXfade * 0.65));
+
+            // =================================================================
+            // STEP 1: CRISP A/B MIXING ENGINE -> dryMixCanvas (NO MUDDY 50/50!)
+            // =================================================================
+            dryMixCtx.globalCompositeOperation = 'source-over';
+            dryMixCtx.globalAlpha = 1;
+
+            if (state.mixMode === 'hardluma') {
+                // 1) HARD LUMA CUT (SILHOUETTE): Crisp threshold cutout + optional neon edge contour
+                const aImg = srcACtx.getImageData(0, 0, w, h);
+                const bImg = srcBCtx.getImageData(0, 0, w, h);
+                const ap = aImg.data;
+                const bp = bImg.data;
+
+                // Audio subtly breathes the threshold for living silhouettes
+                const dynThresh = Math.min(248, Math.max(8, Math.floor((state.keyThresh + (sub - 0.25) * state.audioXfade * 0.22) * 255)));
+                const feather = Math.max(1, Math.floor((1 - state.edgeSharp) * 95));
+                const inv = state.invertKey;
+                const drawEdge = state.neonEdge;
+                const edgeHalf = Math.max(3, Math.floor(4 + sub * 8));
+
+                for (let i = 0, len = ap.length; i < len; i += 4) {
+                    const lum = (ap[i] * 77 + ap[i + 1] * 150 + ap[i + 2] * 29) >> 8;
+                    const diff = inv ? (lum - dynThresh) : (dynThresh - lum);
+
+                    if (drawEdge && Math.abs(diff) <= edgeHalf) {
+                        // Razor neon contour separating Camera & Random Image!
+                        ap[i] = 0; ap[i + 1] = 229; ap[i + 2] = 255;
+                    } else if (diff > feather) {
+                        // 100% Crisp Deck B (Random Image)
+                        ap[i] = bp[i]; ap[i + 1] = bp[i + 1]; ap[i + 2] = bp[i + 2];
+                    } else if (diff > -feather) {
+                        // Narrow controlled transition band (1-bit razor when edgeSharp -> 1)
+                        const alphaB = ((diff + feather) / (feather * 2)) * modBalance;
+                        const ia = 1 - alphaB;
+                        ap[i]     = ap[i] * ia + bp[i] * alphaB;
+                        ap[i + 1] = ap[i + 1] * ia + bp[i + 1] * alphaB;
+                        ap[i + 2] = ap[i + 2] * ia + bp[i + 2] * alphaB;
+                    }
+                    // else: 100% Crisp Deck A!
+                }
+                dryMixCtx.putImageData(aImg, 0, 0);
+
+            } else if (state.mixMode === 'motion') {
+                // 2) MOTION PUNCH MASK: Real-time camera frame-difference punches crisp A through B!
+                const aImg = srcACtx.getImageData(0, 0, w, h);
+                const bImg = srcBCtx.getImageData(0, 0, w, h);
+                const ap = aImg.data;
+                const bp = bImg.data;
+
+                const sens = Math.max(6, Math.floor((1 - state.keyThresh) * 65));
+                const decay = 0.78 + (1 - state.edgeSharp) * 0.17;
+                const inv = state.invertKey;
+                const drawEdge = state.neonEdge;
+
+                for (let p = 0, i = 0; i < ap.length; p++, i += 4) {
+                    const lum = (ap[i] * 77 + ap[i + 1] * 150 + ap[i + 2] * 29) >> 8;
+                    const delta = Math.abs(lum - prevLumaA[p]);
+                    prevLumaA[p] = lum;
+
+                    let m = motionMaskBuf[p] * decay;
+                    if (delta > sens) m = Math.min(1, m + 0.68);
+                    motionMaskBuf[p] = m;
+
+                    const activeMove = inv ? (m < 0.32) : (m >= 0.32);
+                    if (drawEdge && m >= 0.24 && m < 0.36) {
+                        ap[i] = 255; ap[i + 1] = 184; ap[i + 2] = 0; // Acid amber motion contour
+                    } else if (!activeMove) {
+                        // Static background shows 100% crisp Random Photography!
+                        ap[i] = bp[i]; ap[i + 1] = bp[i + 1]; ap[i + 2] = bp[i + 2];
+                    }
+                }
+                dryMixCtx.putImageData(aImg, 0, 0);
+
+            } else if (state.mixMode === 'slicegrid') {
+                // 3) SLICE / GRID INTERLEAVE: 100% opaque alternating bands & macro-blocks (zero alpha soup!)
+                dryMixCtx.drawImage(srcACanvas, 0, 0);
+                const bands = Math.max(4, Math.floor(6 + (1 - state.keyThresh) * 20));
+                const sliceH = Math.ceil(h / bands);
+                const bRatio = modBalance;
+                const shiftPhase = Math.floor(now * 0.008 * (1 + low * 2));
+
+                for (let b = 0; b < bands; b++) {
+                    const y = b * sliceH;
+                    const takeB = (((b + shiftPhase) % 10) / 10) < bRatio;
+                    if (takeB) {
+                        const jx = attack ? Math.round((Math.random() - 0.5) * w * 0.08 * state.audioXfade) : 0;
+                        dryMixCtx.drawImage(srcBCanvas, 0, y, w, sliceH, jx, y, w, sliceH);
+                        if (state.neonEdge) {
+                            dryMixCtx.fillStyle = '#ff5500';
+                            dryMixCtx.fillRect(0, y, w, 1);
+                        }
+                    } else if (mid > 0.38 && (b % 3 === 0)) {
+                        // Crisp vertical grid window punch on mids
+                        const cols = 4;
+                        const cw = Math.ceil(w / cols);
+                        const cIdx = (b + shiftPhase) % cols;
+                        dryMixCtx.drawImage(srcBCanvas, cIdx * cw, y, cw, sliceH, cIdx * cw, y, cw, sliceH);
+                    }
+                }
+
+            } else if (state.mixMode === 'inject') {
+                // 4) CLEAN FG + DELAY INJECT: Deck A stays crisp in foreground while Deck B feeds delay trails
+                dryMixCtx.drawImage(srcACanvas, 0, 0);
+
+            } else if (state.mixMode === 'beatcut') {
+                // 5) BEAT HARD-CUT / STROBE: 100% Deck A <-> 100% Deck B on kicks or manual fader extremes
+                let showB;
+                if (state.xfade < 0.12) showB = false;
+                else if (state.xfade > 0.88) showB = true;
+                else showB = state.beatCutState;
+                dryMixCtx.drawImage(showB ? srcBCanvas : srcACanvas, 0, 0);
+
+            } else {
+                // 6) HIGH-CONTRAST DIFFERENCE / BLACK-CRUSH (Optical blend with deep crushed blacks)
+                const aImg = srcACtx.getImageData(0, 0, w, h);
+                const bImg = srcBCtx.getImageData(0, 0, w, h);
+                const ap = aImg.data;
+                const bp = bImg.data;
+                const crush = Math.floor(state.keyThresh * 85);
+                const gainMul = 1.15 + state.edgeSharp * 0.45;
+                const mixB = modBalance;
+
+                for (let i = 0, len = ap.length; i < len; i += 4) {
+                    const dr = Math.abs(ap[i]     - bp[i]     * mixB);
+                    const dg = Math.abs(ap[i + 1] - bp[i + 1] * mixB);
+                    const db = Math.abs(ap[i + 2] - bp[i + 2] * mixB);
+                    ap[i]     = dr <= crush ? 0 : Math.min(255, (dr - crush) * gainMul);
+                    ap[i + 1] = dg <= crush ? 0 : Math.min(255, (dg - crush) * gainMul);
+                    ap[i + 2] = db <= crush ? 0 : Math.min(255, (db - crush) * gainMul);
+                }
+                dryMixCtx.putImageData(aImg, 0, 0);
+            }
+
+            // =================================================================
+            // STEP 2: WRITE CRISP MIX INTO 24-SLOT CHRONO RING BUFFER
+            // =================================================================
+            if (!state.freeze) {
+                ringFrames[ringWriteIdx].ctx.drawImage(dryMixCanvas, 0, 0);
+                ringWriteIdx = (ringWriteIdx + 1) % RING_SIZE;
+            }
+            const latestIdx = (ringWriteIdx - 1 + RING_SIZE) % RING_SIZE;
+
+            // Optional Chrono-RGB Time-Slit across past frames
+            let workingFgCanvas = dryMixCanvas;
+            if (state.chronoRgb > 0) {
+                const dStep = Math.min(11, Math.round(state.chronoRgb + (mid + high) * 2));
+                const gIdx = (latestIdx - dStep + RING_SIZE) % RING_SIZE;
+                const bIdx = (latestIdx - dStep * 2 + RING_SIZE) % RING_SIZE;
+
+                const rImg = ringFrames[latestIdx].ctx.getImageData(0, 0, w, h);
+                const gData = ringFrames[gIdx].ctx.getImageData(0, 0, w, h).data;
+                const bData = ringFrames[bIdx].ctx.getImageData(0, 0, w, h).data;
+                const dst = rImg.data;
+
+                for (let i = 0, len = dst.length; i < len; i += 4) {
+                    dst[i + 1] = gData[i + 1];
+                    dst[i + 2] = bData[i + 2];
+                }
+                compCtx.putImageData(rImg, 0, 0);
+                workingFgCanvas = compCanvas;
+            }
+
+            // =================================================================
+            // STEP 3: PSYCHEDELIC VIDEO DELAY FEEDBACK TUNNEL
+            // =================================================================
+            feedbackNextCtx.globalCompositeOperation = 'source-over';
+            feedbackNextCtx.globalAlpha = 1;
+            feedbackNextCtx.filter = 'none';
+            feedbackNextCtx.fillStyle = '#000000';
+            feedbackNextCtx.fillRect(0, 0, w, h);
+
+            if (state.delayFb > 0.01) {
+                const zoomStep = 1 + state.tunnelZoom + (sub * state.subZoom * 0.085) + (attack ? state.subZoom * 0.028 : 0);
+                const spinDeg = state.vortexSpin + (mid * 3.2 * Math.sign(state.vortexSpin || 1));
+                const spinRad = (spinDeg * Math.PI) / 180;
+                const driftX = Math.sin(nowSec * 1.4) * state.xyDrift * 14 * (1 + low);
+                const driftY = Math.cos(nowSec * 1.1) * state.xyDrift * 10 * (1 + low);
+                const hueShift = state.acidHue + (mid * state.acidHue * 0.6);
+
+                feedbackNextCtx.save();
+                feedbackNextCtx.translate(w * 0.5 + driftX, h * 0.5 + driftY);
+                feedbackNextCtx.rotate(spinRad);
+                feedbackNextCtx.scale(zoomStep, zoomStep);
+
+                if (hueShift > 0.4) {
+                    feedbackNextCtx.filter = `hue-rotate(${hueShift.toFixed(1)}deg) saturate(122%)`;
+                }
+                feedbackNextCtx.globalAlpha = Math.min(0.975, state.delayFb);
+                feedbackNextCtx.drawImage(feedbackCanvas, -w * 0.5, -h * 0.5, w, h);
+                feedbackNextCtx.restore();
+                feedbackNextCtx.filter = 'none';
+
+                // Luma Decay Gate: strips muddy low-luma grey wash so trails glow against deep black!
+                if (state.lumaFloor > 0.01) {
+                    feedbackNextCtx.fillStyle = `rgba(0, 0, 0, ${(state.lumaFloor * 0.46).toFixed(3)})`;
+                    feedbackNextCtx.fillRect(0, 0, w, h);
+                }
+
+                // In CLEAN FG + DELAY INJECT mode, inject Deck B (Random Images) straight into the swirling tail!
+                if (state.mixMode === 'inject' && modBalance > 0.02) {
+                    feedbackNextCtx.save();
+                    feedbackNextCtx.globalCompositeOperation = 'lighten';
+                    feedbackNextCtx.globalAlpha = modBalance * 0.62;
+                    feedbackNextCtx.drawImage(srcBCanvas, 0, 0, w, h);
+                    feedbackNextCtx.restore();
+                }
+
+                // Feed fresh crisp mixed frame into the delay loop
+                feedbackNextCtx.save();
+                feedbackNextCtx.globalCompositeOperation = 'lighten';
+                feedbackNextCtx.globalAlpha = 0.76;
+                feedbackNextCtx.drawImage(workingFgCanvas, 0, 0, w, h);
+                feedbackNextCtx.restore();
+
+                feedbackCtx.globalCompositeOperation = 'source-over';
+                feedbackCtx.globalAlpha = 1;
+                feedbackCtx.drawImage(feedbackNextCanvas, 0, 0);
+            } else {
+                feedbackCtx.clearRect(0, 0, w, h);
+            }
+
+            // =================================================================
+            // STEP 4: FOREGROUND CLARITY COMPOSITING (CRISP FG OVER TRAILS!)
+            // =================================================================
+            if (workingFgCanvas !== compCanvas) {
+                compCtx.globalCompositeOperation = 'source-over';
+                compCtx.globalAlpha = 1;
+                compCtx.drawImage(workingFgCanvas, 0, 0);
+            }
+
+            if (state.delayFb > 0.01) {
+                // Screen psychedelic feedback trails with controlled wet ceiling
+                compCtx.save();
+                compCtx.globalCompositeOperation = 'screen';
+                compCtx.globalAlpha = Math.min(0.95, state.delayFb * (1.05 - state.fgClarity * 0.42));
+                compCtx.drawImage(feedbackCanvas, 0, 0);
+                compCtx.restore();
+
+                // FOREGROUND CLARITY RE-INJECTION: Restores razor-sharp contrast & details on top of the trails!
+                if (state.fgClarity > 0.05) {
+                    if (state.mixMode === 'inject') {
+                        // Carve crisp foreground camera silhouette cleanly in front of Deck B delay tunnel
+                        const fgData = srcACtx.getImageData(0, 0, w, h);
+                        const cData = compCtx.getImageData(0, 0, w, h);
+                        const fp = fgData.data;
+                        const cp = cData.data;
+                        const gate = Math.floor(state.keyThresh * 255);
+                        const clar = state.fgClarity;
+                        const inv = state.invertKey;
+
+                        for (let i = 0, len = fp.length; i < len; i += 4) {
+                            const lum = (fp[i] * 77 + fp[i + 1] * 150 + fp[i + 2] * 29) >> 8;
+                            const isFg = inv ? (lum < gate) : (lum >= gate);
+                            if (isFg) {
+                                cp[i]     = cp[i]     * (1 - clar) + fp[i]     * clar;
+                                cp[i + 1] = cp[i + 1] * (1 - clar) + fp[i + 1] * clar;
+                                cp[i + 2] = cp[i + 2] * (1 - clar) + fp[i + 2] * clar;
+                            }
+                        }
+                        compCtx.putImageData(cData, 0, 0);
+                    } else {
+                        compCtx.save();
+                        compCtx.globalCompositeOperation = 'source-over';
+                        compCtx.globalAlpha = state.fgClarity * 0.68;
+                        compCtx.drawImage(dryMixCanvas, 0, 0);
+                        compCtx.restore();
+                    }
+                }
+            }
+
+            // =================================================================
+            // STEP 5: CONCRETE GLITCH MATRIX (SLICE, RGB SPLIT, SMEAR, CRUSH)
+            // =================================================================
+            const sliceDrive = state.fxSlice * (Math.max(0, sub - state.thresh * 0.25) * 1.25 + (attack ? 0.45 : 0));
+            if (sliceDrive > 0.04) {
+                const slices = Math.min(20, Math.floor(3 + sliceDrive * 15));
+                const maxDx = w * 0.22 * Math.min(1.3, sliceDrive);
+                for (let s = 0; s < slices; s++) {
+                    const sy = (Math.random() * h) | 0;
+                    const sh = Math.max(2, (Math.random() * (h * 0.1 * sliceDrive) + 2) | 0);
+                    const dx = Math.round((Math.random() - 0.5) * 2 * maxDx);
+                    compCtx.drawImage(compCanvas, 0, sy, w, sh, dx, sy, w, sh);
+                }
+            }
+
+            const rgbDrive = state.fxRgbSplit * (0.25 + low * 0.6 + transient * 0.9);
+            const smearDrive = state.fxSmear * (mid * 0.75 + high * 0.85);
+            const crushDrive = state.fxCrush * (0.4 + high * 0.85);
+            const doInvert = state.peakInvert && (snareAtk || (attack && high > 0.35));
+
+            if (rgbDrive > 0.05 || smearDrive > 0.05 || crushDrive > 0.05 || doInvert) {
+                const imgData = compCtx.getImageData(0, 0, w, h);
+                const d = imgData.data;
+
+                // Spatial Horizontal RGB Channel Split
+                if (rgbDrive > 0.05) {
+                    const shift = Math.min(48, Math.max(1, Math.round(rgbDrive * 26)));
+                    const copy = new Uint8ClampedArray(d);
+                    for (let y = 0; y < h; y++) {
+                        const row = y * w * 4;
+                        for (let x = 0; x < w; x++) {
+                            const i = row + (x << 2);
+                            const rx = Math.min(w - 1, x + shift);
+                            const bx = Math.max(0, x - shift);
+                            d[i]     = copy[row + (rx << 2)];
+                            d[i + 2] = copy[row + (bx << 2) + 2];
+                        }
+                    }
+                }
+
+                // Luma Row Smear / Pixel Sort Drag
+                if (smearDrive > 0.05) {
+                    const lumaThresh = Math.max(55, Math.floor(225 - smearDrive * 145));
+                    const maxDrag = Math.min(w - 2, Math.floor(10 + smearDrive * 120));
+                    for (let y = 0; y < h; y += 2) {
+                        if (((y * 13) % 5) > Math.ceil(smearDrive * 4)) continue;
+                        const row = y * w * 4;
+                        let x = 0;
+                        while (x < w) {
+                            const i = row + (x << 2);
+                            const lum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+                            if (lum > lumaThresh) {
+                                let sr = d[i], sg = d[i + 1], sb = d[i + 2];
+                                const end = Math.min(w, x + maxDrag);
+                                for (let k = x + 1; k < end; k++) {
+                                    const ki = row + (k << 2);
+                                    sr = (sr * 7 + d[ki]) >> 3;
+                                    sg = (sg * 7 + d[ki + 1]) >> 3;
+                                    sb = (sb * 7 + d[ki + 2]) >> 3;
+                                    d[ki] = sr; d[ki + 1] = sg; d[ki + 2] = sb;
+                                }
+                                x = end + 1;
+                            } else {
+                                x += 3;
+                            }
+                        }
+                    }
+                }
+
+                // Bitcrush & Scanlines + Snare Peak Invert
+                if (crushDrive > 0.05 || doInvert) {
+                    const levels = Math.max(2, Math.floor(16 - Math.min(1, crushDrive) * 13));
+                    const qStep = Math.max(1, Math.floor(255 / levels));
+                    const scanMul = 1 - Math.min(0.65, crushDrive * 0.52);
+
+                    for (let y = 0; y < h; y++) {
+                        const scan = (y % 3 === 0);
+                        const row = y * w * 4;
+                        for (let x = 0; x < w; x++) {
+                            const i = row + (x << 2);
+                            let r = d[i], g = d[i + 1], b = d[i + 2];
+                            if (crushDrive > 0.05) {
+                                r = Math.floor(r / qStep) * qStep;
+                                g = Math.floor(g / qStep) * qStep;
+                                b = Math.floor(b / qStep) * qStep;
+                                if (scan) { r *= scanMul; g *= scanMul; b *= scanMul; }
+                            }
+                            if (doInvert) {
+                                r = 255 - r; g = 255 - g; b = 255 - b;
+                            }
+                            d[i] = r; d[i + 1] = g; d[i + 2] = b;
+                        }
+                    }
+                }
+
+                compCtx.putImageData(imgData, 0, 0);
+            }
+
+            // Blit crisp result to 100vw x 100vh stage
+            outCtx.imageSmoothingEnabled = crushDrive < 0.38;
+            outCtx.drawImage(compCanvas, 0, 0, outputCanvas.width, outputCanvas.height);
+        }
+
+        // ---------------------------------------------------------------------
+        // 7. 4-BAND WEB AUDIO REACTOR + 124 BPM DUB-TECHNO SYNTH
+        // ---------------------------------------------------------------------
+        let audioCtx = null;
+        let analyser = null;
+        let freqBins = null;
+        let micStream = null;
+        let micNode = null;
+        let fileTrackNode = null;
+        let dubTimer = null;
+        let dubMaster = null;
+        let recAudioDest = null;
+        const audioPlayer = document.getElementById('audioPlayer');
+
+        function ensureAudio() {
+            if (!audioCtx) {
+                const AC = window.AudioContext || window.webkitAudioContext;
+                audioCtx = new AC();
+                analyser = audioCtx.createAnalyser();
+                analyser.fftSize = 1024;
+                analyser.smoothingTimeConstant = 0.50;
+                freqBins = new Uint8Array(analyser.frequencyBinCount);
+                recAudioDest = audioCtx.createMediaStreamDestination();
+            }
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function stopActiveAudioSources() {
+            if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+            if (micNode) { try { micNode.disconnect(); } catch (_) {} micNode = null; }
+            if (!audioPlayer.paused) audioPlayer.pause();
+            if (dubTimer) { clearInterval(dubTimer); dubTimer = null; }
+            if (dubMaster) { try { dubMaster.disconnect(); } catch (_) {} dubMaster = null; }
+        }
+
+        function setAudioModeUI(mode, label) {
+            state.audioMode = mode;
+            document.getElementById('btnAudioMic').classList.toggle('act-amber', mode === 'mic');
+            document.getElementById('btnAudioFile').classList.toggle('act-amber', mode === 'file');
+            document.getElementById('btnDubSynth').classList.toggle('act-amber', mode === 'dub');
+            document.getElementById('audioDevRow').classList.toggle('hidden', mode !== 'mic');
+            document.getElementById('trackTransport').classList.toggle('hidden', mode !== 'file');
+            document.getElementById('audioModeLabel').textContent = label;
+        }
+
+        async function startRawLineIn(deviceId = null) {
+            try {
+                ensureAudio();
+                stopActiveAudioSources();
+                const constraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+                if (deviceId) constraints.deviceId = { exact: deviceId };
+
+                micStream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
+                micNode = audioCtx.createMediaStreamSource(micStream);
+                micNode.connect(analyser);
+                micNode.connect(recAudioDest);
+
+                await refreshMediaDevices();
+                const setId = micStream.getAudioTracks()[0]?.getSettings()?.deviceId;
+                if (setId) document.getElementById('audioDeviceSelect').value = setId;
+
+                setAudioModeUI('mic', 'RAW LINE/MIC');
+                toast('RAW AUDIO ARMED', 'AGC & noise suppression off — ready for club mixer / line-in.');
+            } catch (err) {
+                toast('AUDIO INPUT DENIED', err.message || 'Check browser microphone permission.', true);
+            }
+        }
+
+        function loadAudioTrackFile(file) {
+            if (!file) return;
+            ensureAudio();
+            stopActiveAudioSources();
+            audioPlayer.src = URL.createObjectURL(file);
+            audioPlayer.loop = true;
+
+            if (!fileTrackNode) fileTrackNode = audioCtx.createMediaElementSource(audioPlayer);
+            try { fileTrackNode.disconnect(); } catch (_) {}
+            fileTrackNode.connect(analyser);
+            fileTrackNode.connect(audioCtx.destination);
+            fileTrackNode.connect(recAudioDest);
+
+            document.getElementById('trackTitle').textContent = file.name.toUpperCase();
+            setAudioModeUI('file', 'TRACK DECK');
+            audioPlayer.play().then(() => toast('TRACK PLAYING', file.name)).catch(() => toast('TRACK LOADED', 'Press SPACE or PLAY.'));
+        }
+
+        function startDubTechnoGenerator() {
+            ensureAudio();
+            stopActiveAudioSources();
+
+            dubMaster = audioCtx.createGain();
+            dubMaster.gain.value = 0.80;
+
+            const dubDelay = audioCtx.createDelay(1.0);
+            dubDelay.delayTime.value = (60 / 124) * 0.75;
+            const dubFb = audioCtx.createGain();
+            dubFb.gain.value = 0.62;
+            const dubFilter = audioCtx.createBiquadFilter();
+            dubFilter.type = 'bandpass';
+            dubFilter.frequency.value = 960;
+            dubFilter.Q.value = 1.4;
+
+            dubDelay.connect(dubFilter);
+            dubFilter.connect(dubFb);
+            dubFb.connect(dubDelay);
+            dubFilter.connect(dubMaster);
+
+            dubMaster.connect(analyser);
+            dubMaster.connect(audioCtx.destination);
+            dubMaster.connect(recAudioDest);
+
+            let step = 0;
+            const stepMs = (60 / 124 / 4) * 1000;
+
+            const tick = () => {
+                if (!audioCtx || state.audioMode !== 'dub') return;
+                const t = audioCtx.currentTime;
+
+                // Punchy 124 BPM Sub Kick + rumble ghost
+                if (step % 4 === 0 || step === 14) {
+                    const osc = audioCtx.createOscillator();
+                    const g = audioCtx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(142, t);
+                    osc.frequency.exponentialRampToValueAtTime(38, t + 0.15);
+                    g.gain.setValueAtTime(step === 14 ? 0.5 : 1.0, t);
+                    g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+                    osc.connect(g); g.connect(dubMaster);
+                    osc.start(t); osc.stop(t + 0.26);
+                }
+
+                // Dub Minor Chord Stabs into dotted-8th tape echo
+                if (step === 2 || step === 11) {
+                    const root = step === 2 ? 146.83 : 130.81;
+                    [1, 1.189, 1.498, 1.781].forEach(ratio => {
+                        const osc = audioCtx.createOscillator();
+                        osc.type = 'sawtooth';
+                        osc.frequency.setValueAtTime(root * ratio, t);
+                        const flt = audioCtx.createBiquadFilter();
+                        flt.type = 'lowpass';
+                        flt.frequency.setValueAtTime(2200, t);
+                        flt.frequency.exponentialRampToValueAtTime(270, t + 0.14);
+                        flt.Q.value = 5.5;
+                        const g = audioCtx.createGain();
+                        g.gain.setValueAtTime(0.14, t);
+                        g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+                        osc.connect(flt); flt.connect(g);
+                        g.connect(dubMaster); g.connect(dubDelay);
+                        osc.start(t); osc.stop(t + 0.16);
+                    });
+                }
+
+                // Offbeat Hats & Industrial Clap/Snare on 4 & 12
+                if (step % 2 === 1 || step % 8 === 4) {
+                    const isSnare = (step % 8 === 4);
+                    const len = Math.floor(audioCtx.sampleRate * (isSnare ? 0.11 : 0.04));
+                    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+                    const ch = buf.getChannelData(0);
+                    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.45));
+                    const src = audioCtx.createBufferSource();
+                    src.buffer = buf;
+                    const hp = audioCtx.createBiquadFilter();
+                    hp.type = 'highpass';
+                    hp.frequency.value = isSnare ? 2200 : 6800;
+                    const g = audioCtx.createGain();
+                    g.gain.setValueAtTime(isSnare ? 0.5 : 0.24, t);
+                    g.gain.exponentialRampToValueAtTime(0.005, t + (isSnare ? 0.11 : 0.05));
+                    src.connect(hp); hp.connect(g); g.connect(dubMaster);
+                    src.start(t);
+                }
+
+                step = (step + 1) % 16;
+            };
+
+            setAudioModeUI('dub', '124BPM DUB');
+            tick();
+            dubTimer = setInterval(tick, stepMs);
+            toast('124 BPM DUB TECHNO LIVE', 'Flipping random photographs on kick + driving psychedelic delay!');
+        }
+
+        function updateAudioAnalysis() {
+            if (!analyser || state.audioMode === 'none') {
+                state.bands.sub *= 0.86;
+                state.bands.low *= 0.86;
+                state.bands.mid *= 0.86;
+                state.bands.high *= 0.86;
+                state.bands.attack = false;
+                state.bands.snareAtk = false;
+                state.bands.transient *= 0.8;
+            } else {
+                analyser.getByteFrequencyData(freqBins);
+                let sSub = 0, sLow = 0, sMid = 0, sHi = 0;
+                for (let i = 1; i <= 4; i++) sSub += freqBins[i];
+                for (let i = 5; i <= 14; i++) sLow += freqBins[i];
+                for (let i = 15; i <= 54; i++) sMid += freqBins[i];
+                for (let i = 55; i <= 190; i++) sHi += freqBins[i];
+
+                const sub  = Math.min(1.45, (sSub / (4 * 255)) * state.gain);
+                const low  = Math.min(1.45, (sLow / (10 * 255)) * state.gain);
+                const mid  = Math.min(1.45, (sMid / (40 * 255)) * state.gain);
+                const high = Math.min(1.45, (sHi / (136 * 255)) * state.gain * 1.45);
+
+                const subDelta = sub - state.prevSubEnergy;
+                state.prevSubEnergy = sub * 0.70 + state.prevSubEnergy * 0.30;
+
+                const hiDelta = high - state.prevHighEnergy;
+                state.prevHighEnergy = high * 0.65 + state.prevHighEnergy * 0.35;
+
+                const isAtk = (sub > state.thresh || (sub * 0.65 + low * 0.35) > state.thresh) && subDelta > Math.max(0.06, state.thresh * 0.22);
+                const isSnare = high > state.thresh * 0.85 && hiDelta > 0.08;
+
+                state.bands.sub = sub;
+                state.bands.low = low;
+                state.bands.mid = mid;
+                state.bands.high = high;
+                state.bands.attack = isAtk;
+                state.bands.snareAtk = isSnare;
+                state.bands.transient = (isAtk || isSnare) ? Math.min(1, Math.max(subDelta, hiDelta) * 3.4 + sub * 0.3) : state.bands.transient * 0.82;
+            }
+
+            document.getElementById('ledSub').style.width  = `${Math.min(100, Math.round(state.bands.sub * 100))}%`;
+            document.getElementById('ledLow').style.width  = `${Math.min(100, Math.round(state.bands.low * 100))}%`;
+            document.getElementById('ledMid').style.width  = `${Math.min(100, Math.round(state.bands.mid * 100))}%`;
+            document.getElementById('ledHigh').style.width = `${Math.min(100, Math.round(state.bands.high * 100))}%`;
+
+            const pill = document.getElementById('peakPill');
+            const dot = document.getElementById('beatLed');
+            if (state.bands.attack) {
+                pill.style.background = 'var(--amber)';
+                pill.style.color = '#050507';
+                pill.style.borderColor = 'var(--amber)';
+                dot.style.background = 'var(--cyan)';
+            } else {
+                pill.style.background = 'transparent';
+                pill.style.color = 'var(--fg-mute)';
+                pill.style.borderColor = 'var(--border)';
+                dot.style.background = 'var(--amber)';
+            }
+        }
+
+        async function refreshMediaDevices() {
+            if (!navigator.mediaDevices?.enumerateDevices) return;
+            try {
+                const list = await navigator.mediaDevices.enumerateDevices();
+                const vSel = document.getElementById('videoDeviceSelect');
+                const aSel = document.getElementById('audioDeviceSelect');
+                const pv = vSel.value, pa = aSel.value;
+                vSel.innerHTML = ''; aSel.innerHTML = '';
+                let vc = 0, ac = 0;
+                list.forEach(d => {
+                    if (d.kind === 'videoinput') {
+                        vc++;
+                        const o = document.createElement('option');
+                        o.value = d.deviceId; o.textContent = d.label || `Camera #${vc}`;
+                        vSel.appendChild(o);
+                    } else if (d.kind === 'audioinput') {
+                        ac++;
+                        const o = document.createElement('option');
+                        o.value = d.deviceId; o.textContent = d.label || `Audio Input #${ac}`;
+                        aSel.appendChild(o);
+                    }
+                });
+                if (pv && [...vSel.options].some(o => o.value === pv)) vSel.value = pv;
+                if (pa && [...aSel.options].some(o => o.value === pa)) aSel.value = pa;
+            } catch (_) {}
+        }
+
+        // ---------------------------------------------------------------------
+        // 8. 4 INSTANT CRISP PERFORMANCE SCENES
+        // ---------------------------------------------------------------------
+        function applyPerformanceScene(id) {
+            document.querySelectorAll('.macro-btn').forEach(b => {
+                b.classList.toggle('act-amber', b.dataset.macro === String(id));
+            });
+
+            if (id === 1) {
+                // [1] CRISP SILHOUETTE DUB
+                setControlValue('mixModeSelect', 'hardluma');
+                setSliderValue('ctrlXfade', 0.85);
+                setSliderValue('ctrlFgClarity', 0.62);
+                setSliderValue('ctrlKeyThresh', 0.44);
+                setSliderValue('ctrlEdgeSharp', 0.90);
+                state.neonEdge = true;
+                document.getElementById('btnNeonEdge').classList.add('act-cyan');
+                setSliderValue('ctrlDelayFb', 0.86);
+                setSliderValue('ctrlTunnelZoom', 0.026);
+                setSliderValue('ctrlVortexSpin', 1.1);
+                setSliderValue('ctrlAcidHue', 16);
+                setSliderValue('ctrlLumaFloor', 0.22);
+                setSliderValue('ctrlChronoRgb', 2);
+                setSliderValue('ctrlSlice', 0.25);
+                toast('SCENE [1] CRISP SILHOUETTE DUB', 'Razor silhouette cutout + neon contour + crisp foreground over dub trails.');
+            } else if (id === 2) {
+                // [2] MOTION SLICE RAVE
+                setControlValue('mixModeSelect', 'slicegrid');
+                setSliderValue('ctrlXfade', 0.52);
+                setSliderValue('ctrlFgClarity', 0.72);
+                setSliderValue('ctrlKeyThresh', 0.36);
+                setSliderValue('ctrlAudioXfade', 0.85);
+                setSliderValue('ctrlDelayFb', 0.82);
+                setSliderValue('ctrlTunnelZoom', 0.036);
+                setSliderValue('ctrlSubZoom', 0.85);
+                setSliderValue('ctrlVortexSpin', -2.2);
+                setSliderValue('ctrlAcidHue', 26);
+                setSliderValue('ctrlChronoRgb', 0);
+                setSliderValue('ctrlSlice', 0.58);
+                setSliderValue('ctrlRgbSplit', 0.48);
+                toast('SCENE [2] MOTION SLICE RAVE', '100% opaque crisp Deck A / Deck B slice interleave + heavy sub punch.');
+            } else if (id === 3) {
+                // [3] ACID TUNNEL INJECT
+                setControlValue('mixModeSelect', 'inject');
+                setSliderValue('ctrlXfade', 0.75);
+                setSliderValue('ctrlFgClarity', 0.66);
+                setSliderValue('ctrlKeyThresh', 0.40);
+                setSliderValue('ctrlDelayFb', 0.92);
+                setSliderValue('ctrlTunnelZoom', 0.034);
+                setSliderValue('ctrlSubZoom', 0.70);
+                setSliderValue('ctrlVortexSpin', 1.8);
+                setSliderValue('ctrlAcidHue', 22);
+                setSliderValue('ctrlLumaFloor', 0.19);
+                setSliderValue('ctrlChronoRgb', 3);
+                setSliderValue('ctrlSlice', 0.22);
+                toast('SCENE [3] ACID TUNNEL INJECT', 'Crisp foreground camera while random photography swirls inside acid delay tunnel.');
+            } else if (id === 4) {
+                // [4] CHRONO ART ARCHIVE
+                setControlValue('mixModeSelect', 'motion');
+                setSliderValue('ctrlXfade', 0.78);
+                setSliderValue('ctrlFgClarity', 0.55);
+                setSliderValue('ctrlKeyThresh', 0.62);
+                setSliderValue('ctrlEdgeSharp', 0.80);
+                setSliderValue('ctrlDelayFb', 0.80);
+                setSliderValue('ctrlTunnelZoom', -0.014);
+                setSliderValue('ctrlVortexSpin', 0.4);
+                setSliderValue('ctrlAcidHue', 8);
+                setSliderValue('ctrlChronoRgb', 7);
+                setSliderValue('ctrlRgbSplit', 0.35);
+                setSliderValue('ctrlSmear', 0.34);
+                toast('SCENE [4] CHRONO ART ARCHIVE', 'Camera motion punch + 7-frame Chrono-RGB time-split trails.');
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 9. PROJECTOR POP-OUT, 60FPS WEBM RECORDER & 1-CLICK .HTML DEPLOY EXPORT
+        // ---------------------------------------------------------------------
+        function openProjectorPopup() {
+            if (state.projectorWin && !state.projectorWin.closed) {
+                state.projectorWin.focus();
+                return;
+            }
+            const win = window.open('', 'KINETIC_PROJECTOR_V3', 'width=1280,height=720,menubar=no,toolbar=no,location=no,status=no');
+            if (!win) {
+                toast('POPUP BLOCKED', 'Allow browser popups to open the clean HDMI/Projector output window.', true);
+                return;
+            }
+            state.projectorWin = win;
+            win.document.write(`<!DOCTYPE html><html><head><title>KINETIC // PROJECTOR OUT</title>
+                <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;cursor:none;}
+                video{width:100vw;height:100vh;object-fit:cover;display:block;}</style></head>
+                <body><video id="projVid" autoplay playsinline muted></video>
+                <script>document.addEventListener('dblclick',()=>{if(!document.fullscreenElement)document.documentElement.requestFullscreen();else document.exitFullscreen();});<\/script>
+                </body></html>`);
+            win.document.close();
+
+            const stream = outputCanvas.captureStream(60);
+            const vEl = win.document.getElementById('projVid');
+            vEl.srcObject = stream;
+            vEl.play().catch(() => {});
+            toast('PROJECTOR OUT LIVE', 'Drag window to HDMI projector & double-click inside it for Fullscreen.');
+        }
+
+        function downloadStandaloneHtml() {
+            // Export clean standalone index.html ready to drop directly onto Netlify / GitHub Pages / Surge
+            const doctype = '<!DOCTYPE html>\n';
+            const htmlContent = doctype + document.documentElement.outerHTML;
+            const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'index.html';
+            a.click();
+            toast('DOWNLOADED index.html', 'Drop index.html onto app.netlify.com/drop or GitHub Pages to publish live!');
+        }
+
+        let mediaRec = null;
+        let recChunks = [];
+        function toggleWebmRecorder() {
+            if (state.isRecording) {
+                if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop();
+                state.isRecording = false;
+                document.getElementById('btnRecWebm').classList.remove('rec-blink');
+                document.getElementById('recBtnLabel').textContent = '● REC WEBM';
+                return;
+            }
+            try {
+                const tracks = [...outputCanvas.captureStream(60).getVideoTracks()];
+                if (audioCtx && recAudioDest && state.audioMode !== 'none') {
+                    const aTracks = recAudioDest.stream.getAudioTracks();
+                    if (aTracks.length > 0) tracks.push(aTracks[0]);
+                }
+                const stream = new MediaStream(tracks);
+                const mimes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+                const mimeType = mimes.find(m => MediaRecorder.isTypeSupported(m)) || '';
+
+                recChunks = [];
+                mediaRec = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 14_000_000 } : undefined);
+                mediaRec.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+                mediaRec.onstop = () => {
+                    const blob = new Blob(recChunks, { type: 'video/webm' });
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(blob);
+                    a.download = `DUB_VISION_V3_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.webm`;
+                    a.click();
+                    toast('WEBM EXPORTED', `Saved ${(blob.size / (1024 * 1024)).toFixed(2)} MB 60fps AV clip.`);
+                };
+                mediaRec.start(250);
+                state.isRecording = true;
+                document.getElementById('btnRecWebm').classList.add('rec-blink');
+                document.getElementById('recBtnLabel').textContent = '■ STOP REC';
+                toast('RECORDING 60FPS WEBM', 'Capturing 60fps Video + Audio stream.');
+            } catch (err) {
+                toast('RECORDER ERROR', err.message || 'MediaRecorder not supported.', true);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 10. WEB MIDI CC LEARN + LOCALSTORAGE PERSISTENCE
+        // ---------------------------------------------------------------------
+        const MIDI_STORAGE_KEY = 'kinetic_dub_vision_midi_v3';
+        const midiTargets = {};
+
+        function loadSavedMidiMap() {
+            try {
+                const raw = localStorage.getItem(MIDI_STORAGE_KEY);
+                if (raw) state.midiMap = JSON.parse(raw) || {};
+            } catch (_) { state.midiMap = {}; }
+            refreshMidiBadges();
+        }
+
+        function saveMidiMap() {
+            try { localStorage.setItem(MIDI_STORAGE_KEY, JSON.stringify(state.midiMap)); } catch (_) {}
+            refreshMidiBadges();
+        }
+
+        function refreshMidiBadges() {
+            document.querySelectorAll('[data-midi-id]').forEach(container => {
+                const id = container.dataset.midiId;
+                const badge = container.querySelector('.cc-badge');
+                if (!badge) return;
+                const foundKey = Object.keys(state.midiMap).find(k => state.midiMap[k] === id);
+                if (foundKey) {
+                    badge.textContent = foundKey.toUpperCase();
+                    badge.classList.add('mapped');
+                } else {
+                    badge.textContent = '';
+                    badge.classList.remove('mapped');
+                }
+            });
+        }
+
+        async function initWebMidi() {
+            if (!navigator.requestMIDIAccess) {
+                document.getElementById('midiStatusTag').textContent = 'MIDI:N/A';
+                return;
+            }
+            try {
+                const access = await navigator.requestMIDIAccess();
+                const bindInputs = () => {
+                    let count = 0;
+                    access.inputs.forEach(input => { count++; input.onmidimessage = onMidiMessage; });
+                    const tag = document.getElementById('midiStatusTag');
+                    tag.textContent = count > 0 ? `MIDI:${count}` : 'MIDI:RDY';
+                    tag.style.color = count > 0 ? 'var(--amber)' : 'var(--fg-dim)';
+                };
+                bindInputs();
+                access.onstatechange = bindInputs;
+            } catch (_) {}
+        }
+
+        function onMidiMessage(e) {
+            const [status, data1, data2] = e.data;
+            const cmd = status & 0xf0;
+            if (cmd !== 0xb0 && cmd !== 0x90) return;
+            const key = cmd === 0xb0 ? `cc${data1}` : `n${data1}`;
+
+            if (state.midiLearnActive && state.armedMidiTarget) {
+                Object.keys(state.midiMap).forEach(k => {
+                    if (state.midiMap[k] === state.armedMidiTarget) delete state.midiMap[k];
+                });
+                state.midiMap[key] = state.armedMidiTarget;
+                saveMidiMap();
+                toast('MIDI MAPPED', `${key.toUpperCase()} -> ${state.armedMidiTarget}`);
+                document.querySelectorAll('.midi-armed').forEach(el => el.classList.remove('midi-armed'));
+                state.armedMidiTarget = null;
+                return;
+            }
+
+            const targetId = state.midiMap[key];
+            if (!targetId || !midiTargets[targetId]) return;
+            const t = midiTargets[targetId];
+            if (t.type === 'slider') {
+                const min = parseFloat(t.input.min);
+                const max = parseFloat(t.input.max);
+                setSliderValue(t.input.id, min + (data2 / 127) * (max - min));
+            } else if (t.type === 'button' && data2 > 63) {
+                t.el.click();
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 11. UI WIRING, CLICKABLE PRELOAD SLOTS & KEYBOARD SHORTCUTS
+        // ---------------------------------------------------------------------
+        function setSliderValue(inputId, val) {
+            const el = document.getElementById(inputId);
+            if (!el) return;
+            el.value = val;
+            el.dispatchEvent(new Event('input'));
+        }
+
+        function setControlValue(selectId, val) {
+            const el = document.getElementById(selectId);
+            if (!el) return;
+            el.value = val;
+            el.dispatchEvent(new Event('change'));
+        }
+
+        function bindSlider(inputId, labelId, stateKey, formatter) {
+            const input = document.getElementById(inputId);
+            const lbl = document.getElementById(labelId);
+            const row = input.closest('[data-midi-id]');
+            if (row) midiTargets[row.dataset.midiId] = { type: 'slider', input, el: row };
+            input.addEventListener('input', () => {
+                const v = parseFloat(input.value);
+                state[stateKey] = v;
+                lbl.textContent = formatter(v);
+            });
+        }
+
+        function toggleAudioPlayPauseShortcut() {
+            if (state.audioMode === 'file' && audioPlayer.src) {
+                ensureAudio();
+                if (audioPlayer.paused) audioPlayer.play();
+                else audioPlayer.pause();
+            } else if (state.audioMode === 'dub') {
+                stopActiveAudioSources();
+                setAudioModeUI('none', 'PAUSED');
+                toast('DUB SYNTH STOPPED', 'Press SPACE to restart 124 BPM Dub-Techno beat.');
+            } else if (state.audioMode === 'none') {
+                startDubTechnoGenerator();
+            }
+        }
+
+        function wireInterface() {
+            // MIDI Learn click targets
+            document.querySelectorAll('[data-midi-id]').forEach(el => {
+                const id = el.dataset.midiId;
+                if (el.tagName === 'BUTTON') midiTargets[id] = { type: 'button', el };
+                el.addEventListener('click', ev => {
+                    if (!state.midiLearnActive) return;
+                    ev.preventDefault(); ev.stopPropagation();
+                    document.querySelectorAll('.midi-armed').forEach(n => n.classList.remove('midi-armed'));
+                    el.classList.add('midi-armed');
+                    state.armedMidiTarget = id;
+                    toast('MIDI ARMED', `Move any hardware MIDI knob/button to bind [${id}]`);
+                }, true);
+            });
+
+            // Scenes & Top Bar
+            document.querySelectorAll('.macro-btn').forEach(btn => {
+                btn.addEventListener('click', () => applyPerformanceScene(parseInt(btn.dataset.macro, 10)));
+            });
+
+            document.getElementById('btnMidiLearn').addEventListener('click', e => {
+                state.midiLearnActive = !state.midiLearnActive;
+                state.armedMidiTarget = null;
+                document.body.classList.toggle('midi-learn-mode', state.midiLearnActive);
+                document.querySelectorAll('.midi-armed').forEach(n => n.classList.remove('midi-armed'));
+                e.currentTarget.classList.toggle('act-amber', state.midiLearnActive);
+                if (state.midiLearnActive) initWebMidi();
+                toast(state.midiLearnActive ? 'MIDI LEARN ACTIVE' : 'MIDI LEARN CLOSED',
+                    state.midiLearnActive ? 'Click any slider/button, then twist hardware MIDI control.' : 'Saved in localStorage.');
+            });
+
+            document.getElementById('btnProjector').addEventListener('click', openProjectorPopup);
+            document.getElementById('btnDownloadHtml').addEventListener('click', downloadStandaloneHtml);
+            document.getElementById('btnExportSelf').addEventListener('click', downloadStandaloneHtml);
+
+            document.getElementById('btnFullscreen').addEventListener('click', () => {
+                if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+                else document.exitFullscreen().catch(() => {});
+            });
+            document.getElementById('btnToggleHud').addEventListener('click', () => {
+                state.hudVisible = !state.hudVisible;
+                document.body.classList.toggle('hud-hidden', !state.hudVisible);
+            });
+
+            // Resolution Selector
+            document.getElementById('resSelect').addEventListener('change', e => {
+                state.resHeight = parseInt(e.target.value, 10);
+                updatePipelineResolution();
+                toast('NATIVE RASTER', `Switched crisp pipeline to ${state.resHeight}p`);
+            });
+
+            // Deck A Controls
+            document.getElementById('btnDeckACam').addEventListener('click', () => startCameraA());
+            document.getElementById('videoDeviceSelect').addEventListener('change', e => startCameraA(e.target.value));
+            document.getElementById('btnMirrorA').addEventListener('click', e => {
+                state.mirrorA = !state.mirrorA;
+                e.currentTarget.classList.toggle('act-amber', state.mirrorA);
+            });
+            document.getElementById('btnDeckAUpload').addEventListener('click', () => document.getElementById('fileDeckA').click());
+            document.getElementById('fileDeckA').addEventListener('change', e => {
+                if (e.target.files?.[0]) loadFileToDeckA(e.target.files[0]);
+            });
+            document.getElementById('btnDeckAGrid').addEventListener('click', () => {
+                state.deckAMode = 'grid';
+                updateDeckAButtons('btnDeckAGrid');
+                document.getElementById('monLabelA').textContent = 'SYNTH GEOMETRY';
+            });
+
+            // Deck B Controls & Clickable Preload Slots
+            document.getElementById('chkIncludeCctv').addEventListener('change', e => {
+                state.includeCctvInOmni = e.target.checked;
+                if (state.deckBPool === 'omni') resetAndReloadDeckBPool();
+                toast('OMNI-MIX CCTV', state.includeCctvInOmni ? 'Street CCTV added to Omni-Mix.' : 'Street CCTV excluded from Omni-Mix.');
+            });
+
+            document.getElementById('btnHoldB').addEventListener('click', e => {
+                state.holdDeckB = !state.holdDeckB;
+                e.currentTarget.classList.toggle('act-acid', state.holdDeckB);
+                toast(state.holdDeckB ? 'DECK B LOCKED' : 'DECK B UNLOCKED',
+                    state.holdDeckB ? 'Holding current Deck B image.' : 'Beat & timer image flipping resumed.');
+            });
+
+            document.getElementById('deckBPoolSelect').addEventListener('change', e => {
+                state.deckBPool = e.target.value;
+                document.getElementById('wikiThemeRow').classList.toggle('hidden', state.deckBPool !== 'wikicurated');
+                document.getElementById('localPoolRow').classList.toggle('hidden', state.deckBPool !== 'local');
+                resetAndReloadDeckBPool();
+                toast('DECK B SOURCE', `Pulling random images from ${e.target.options[e.target.selectedIndex].text}`);
+            });
+
+            document.getElementById('wikiThemeSelect').addEventListener('change', e => {
+                state.wikiCuratedQuery = e.target.value;
+                resetAndReloadDeckBPool();
+            });
+
+            document.getElementById('btnLoadPoolFiles').addEventListener('click', () => document.getElementById('fileLocalPool').click());
+            document.getElementById('fileLocalPool').addEventListener('change', e => addFilesToLocalPool(e.target.files));
+
+            document.getElementById('btnApplyCustomUrl').addEventListener('click', () => {
+                state.customCamUrl = document.getElementById('customCamUrlInput').value.trim();
+                resetAndReloadDeckBPool();
+                toast('CUSTOM URL SET', state.customCamUrl || 'Reverted to Local Pool');
+            });
+
+            for (let i = 0; i < MAX_QUEUE; i++) {
+                document.getElementById(`qSlot${i}`).addEventListener('click', () => advanceDeckBFrame(false, i));
+            }
+            document.getElementById('btnPullNextB').addEventListener('click', () => advanceDeckBFrame(false, 0));
+
+            document.getElementById('btnBeatPullB').addEventListener('click', e => {
+                state.beatPullB = !state.beatPullB;
+                e.currentTarget.textContent = `KICK -> NEXT: ${state.beatPullB ? 'ON' : 'OFF'}`;
+                e.currentTarget.classList.toggle('act-amber', state.beatPullB);
+            });
+
+            document.getElementById('autoCycleSelect').addEventListener('change', e => {
+                state.autoCycleSec = parseFloat(e.target.value) || 0;
+                state.lastAutoCycleTime = performance.now() * 0.001;
+            });
+
+            // Crisp Mixer Controls
+            document.getElementById('mixModeSelect').addEventListener('change', e => {
+                state.mixMode = e.target.value;
+            });
+
+            document.getElementById('btnSwapAB').addEventListener('click', e => {
+                state.swapAB = !state.swapAB;
+                e.currentTarget.classList.toggle('act-cyan', state.swapAB);
+                toast('POLARITY SWAPPED', state.swapAB ? 'Deck B Foreground ⇄ Deck A Background' : 'Deck A Foreground ⇄ Deck B Background');
+            });
+
+            document.getElementById('btnNeonEdge').addEventListener('click', e => {
+                state.neonEdge = !state.neonEdge;
+                e.currentTarget.classList.toggle('act-cyan', state.neonEdge);
+            });
+
+            document.getElementById('btnInvertKey').addEventListener('click', e => {
+                state.invertKey = !state.invertKey;
+                e.currentTarget.classList.toggle('act-amber', state.invertKey);
+            });
+
+            // Delay & Glitch Buttons
+            document.getElementById('btnPanicClear').addEventListener('click', () => {
+                feedbackCtx.fillStyle = '#000';
+                feedbackCtx.fillRect(0, 0, feedbackCanvas.width, feedbackCanvas.height);
+                if (motionMaskBuf) motionMaskBuf.fill(0);
+                toast('BUFFER FLUSHED', 'Cleared psychedelic delay feedback tank.');
+            });
+
+            document.getElementById('btnPeakInvert').addEventListener('click', e => {
+                state.peakInvert = !state.peakInvert;
+                e.currentTarget.classList.toggle('act-amber', state.peakInvert);
+            });
+            document.getElementById('btnFreeze').addEventListener('click', e => {
+                state.freeze = !state.freeze;
+                e.currentTarget.classList.toggle('act-cyan', state.freeze);
+            });
+            document.getElementById('btnBypass').addEventListener('click', e => {
+                state.bypass = !state.bypass;
+                e.currentTarget.classList.toggle('act-amber', state.bypass);
+            });
+
+            // Bind All Sliders
+            bindSlider('ctrlCamContrast', 'lblCamContrast', 'camContrast', v => `${v.toFixed(2)}x`);
+            bindSlider('ctrlCooldown', 'lblCooldown', 'pullCooldownSec', v => `${v.toFixed(2)}s`);
+            bindSlider('ctrlXfade', 'lblXfade', 'xfade', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlFgClarity', 'lblFgClarity', 'fgClarity', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlKeyThresh', 'lblKeyThresh', 'keyThresh', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlEdgeSharp', 'lblEdgeSharp', 'edgeSharp', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlAudioXfade', 'lblAudioXfade', 'audioXfade', v => `${Math.round(v * 100)}%`);
+
+            bindSlider('ctrlDelayFb', 'lblDelayFb', 'delayFb', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlTunnelZoom', 'lblTunnelZoom', 'tunnelZoom', v => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)}%`);
+            bindSlider('ctrlSubZoom', 'lblSubZoom', 'subZoom', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlVortexSpin', 'lblVortexSpin', 'vortexSpin', v => `${v.toFixed(1)}°`);
+            bindSlider('ctrlXyDrift', 'lblXyDrift', 'xyDrift', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlAcidHue', 'lblAcidHue', 'acidHue', v => `${v.toFixed(1)}°`);
+            bindSlider('ctrlLumaFloor', 'lblLumaFloor', 'lumaFloor', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlChronoRgb', 'lblChronoRgb', 'chronoRgb', v => `${Math.round(v)} FR`);
+
+            bindSlider('ctrlSlice', 'lblSlice', 'fxSlice', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlRgbSplit', 'lblRgbSplit', 'fxRgbSplit', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlSmear', 'lblSmear', 'fxSmear', v => `${Math.round(v * 100)}%`);
+            bindSlider('ctrlCrush', 'lblCrush', 'fxCrush', v => `${Math.round(v * 100)}%`);
+
+            bindSlider('ctrlGain', 'lblGain', 'gain', v => `${v.toFixed(1)}x`);
+            bindSlider('ctrlThresh', 'lblThresh', 'thresh', v => `${Math.round(v * 100)}%`);
+
+            // Audio Controls
+            document.getElementById('btnAudioMic').addEventListener('click', () => startRawLineIn());
+            document.getElementById('audioDeviceSelect').addEventListener('change', e => startRawLineIn(e.target.value));
+            document.getElementById('btnAudioFile').addEventListener('click', () => document.getElementById('fileAudioTrack').click());
+            document.getElementById('fileAudioTrack').addEventListener('change', e => {
+                if (e.target.files?.[0]) loadAudioTrackFile(e.target.files[0]);
+            });
+            document.getElementById('btnDubSynth').addEventListener('click', () => {
+                if (state.audioMode === 'dub') {
+                    stopActiveAudioSources();
+                    setAudioModeUI('none', 'IDLE');
+                } else {
+                    startDubTechnoGenerator();
+                }
+            });
+
+            document.getElementById('btnTrackPlay').addEventListener('click', toggleAudioPlayPauseShortcut);
+            document.getElementById('btnTrackLoop').addEventListener('click', e => {
+                audioPlayer.loop = !audioPlayer.loop;
+                e.currentTarget.classList.toggle('act-cyan', audioPlayer.loop);
+            });
+            const seek = document.getElementById('trackSeek');
+            let seeking = false;
+            seek.addEventListener('mousedown', () => seeking = true);
+            seek.addEventListener('change', () => {
+                if (audioPlayer.duration) audioPlayer.currentTime = (seek.value / 100) * audioPlayer.duration;
+                seeking = false;
+            });
+            audioPlayer.addEventListener('timeupdate', () => {
+                if (!seeking && audioPlayer.duration) {
+                    seek.value = (audioPlayer.currentTime / audioPlayer.duration) * 100;
+                    const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+                    document.getElementById('trackClock').textContent = `${fmt(audioPlayer.currentTime)} / ${fmt(audioPlayer.duration)}`;
+                }
+            });
+
+            document.getElementById('btnSnapPng').addEventListener('click', () => {
+                const a = document.createElement('a');
+                a.download = `DUB_VISION_V3_${Date.now()}.png`;
+                a.href = outputCanvas.toDataURL('image/png');
+                a.click();
+                toast('PNG SAVED', 'Captured high-res frame.');
+            });
+            document.getElementById('btnRecWebm').addEventListener('click', toggleWebmRecorder);
+
+            // Drag & Drop Multi-Images or Audio Track
+            const dropEl = document.getElementById('dropOverlay');
+            window.addEventListener('dragover', e => { e.preventDefault(); dropEl.classList.add('active'); });
+            window.addEventListener('dragleave', e => { if (e.relatedTarget === null) dropEl.classList.remove('active'); });
+            window.addEventListener('drop', e => {
+                e.preventDefault();
+                dropEl.classList.remove('active');
+                const files = [...(e.dataTransfer?.files || [])];
+                if (!files.length) return;
+                const audioFile = files.find(f => f.type.startsWith('audio/'));
+                const imgFiles = files.filter(f => f.type.startsWith('image/'));
+                if (audioFile) loadAudioTrackFile(audioFile);
+                if (imgFiles.length > 0) addFilesToLocalPool(imgFiles);
+            });
+
+            // Live Gig Keyboard Shortcuts
+            window.addEventListener('keydown', e => {
+                if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+                const k = e.key.toLowerCase();
+                if (k === 'h') { e.preventDefault(); document.getElementById('btnToggleHud').click(); }
+                else if (k === 'f') { e.preventDefault(); document.getElementById('btnFullscreen').click(); }
+                else if (k === 'n') { e.preventDefault(); advanceDeckBFrame(false, 0); }
+                else if (k === 'x') { e.preventDefault(); document.getElementById('btnSwapAB').click(); }
+                else if (k === 'b') { e.preventDefault(); document.getElementById('btnBypass').click(); }
+                else if (k === '1' || k === '2' || k === '3' || k === '4') {
+                    e.preventDefault();
+                    applyPerformanceScene(parseInt(k, 10));
+                } else if (e.code === 'Space') {
+                    e.preventDefault();
+                    toggleAudioPlayPauseShortcut();
+                }
+            });
+        }
+
+        function addFilesToLocalPool(fileList) {
+            const imgs = [...fileList].filter(f => f.type.startsWith('image/'));
+            if (!imgs.length) return;
+            imgs.forEach(f => localPoolUrls.push(URL.createObjectURL(f)));
+            document.getElementById('deckBPoolSelect').value = 'local';
+            state.deckBPool = 'local';
+            document.getElementById('wikiThemeRow').classList.add('hidden');
+            document.getElementById('localPoolRow').classList.remove('hidden');
+            resetAndReloadDeckBPool();
+            toast('LOCAL POOL READY', `Loaded ${imgs.length} images (Total: ${localPoolUrls.length}) into zero-lag Deck B queue.`);
+        }
+
+        // ---------------------------------------------------------------------
+        // 12. 60 FPS MAIN LOOP & BOOT
+        // ---------------------------------------------------------------------
+        let frameCounter = 0;
+        let lastFpsStamp = performance.now();
+
+        function loop(now) {
+            updateAudioAnalysis();
+            renderSynthPipeline(now);
+
+            frameCounter++;
+            if (now - lastFpsStamp >= 500) {
+                document.getElementById('fpsVal').textContent = Math.round((frameCounter * 1000) / (now - lastFpsStamp));
+                frameCounter = 0;
+                lastFpsStamp = now;
+            }
+            requestAnimationFrame(loop);
+        }
+
+        window.addEventListener('load', () => {
+            updatePipelineResolution();
+            wireInterface();
+            loadSavedMidiMap();
+            initWebMidi();
+            refreshMediaDevices();
+            refillDeckBQueue();
+            requestAnimationFrame(loop);
+            toast('DUB_VISION v3 READY', 'Press [SPACE] for 124 BPM Dub Beat + [LIVE CAMERA] for razor-sharp mixing!');
+        });
+    })();
+    </script>
+</body>
+</html>
