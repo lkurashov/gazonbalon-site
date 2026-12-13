@@ -126,7 +126,9 @@
 
       const RING_SIZE = 48;
       const QUEUE_TARGET = 4;
-      const SLOT_TIMEOUT_MS = 3500;
+      const API_TIMEOUT_MS = 4500;
+      const IMG_COLD_TIMEOUT_MS = 9000;
+      const IMG_WARM_TIMEOUT_MS = 5500;
       const SEEN_MAX = 2000;
       const STEP_MS = 1000 / 60;
       const TAU = Math.PI * 2;
@@ -145,9 +147,6 @@
         window.location.href = './studio.html';
       });
 
-      /* =========================================================================
-         CAPABILITY CHECK FOR GPU HUE-ROTATE (WITH MATRIX FALLBACK)
-         ========================================================================= */
       const SUPPORTS_CTX_FILTER = (() => {
         try {
           const c = document.createElement('canvas').getContext('2d');
@@ -220,9 +219,7 @@
           audioEl.preload = 'auto';
 
           audioEl.addEventListener('playing', () => {
-            if (isAudioActive) {
-              failedInRow = 0;
-            }
+            if (isAudioActive) failedInRow = 0;
           });
 
           audioEl.addEventListener('ended', () => {
@@ -299,10 +296,8 @@
         const e = Math.min(data.length - 1, endBin);
         if (e < s) return 0;
         let sum = 0;
-        for (let i = s; i <= e; i++) {
-          sum += data[i];
-        }
-        return (sum / ((e - s + 1) * 255));
+        for (let i = s; i <= e; i++) sum += data[i];
+        return sum / ((e - s + 1) * 255);
       }
 
       function updateAudioAnalysis(nowMs) {
@@ -342,7 +337,7 @@
         const delta = bassEnergy - audioState.subAvg;
         if (bassEnergy > 0.28 && delta > 0.11) {
           audioState.subPunch = Math.min(1.0, audioState.subPunch + delta * 2.4);
-          if (nowMs - audioState.lastKickMs > 420) {
+          if (nowMs - audioState.lastKickMs > 1800) {
             audioState.kickTrigger = true;
             audioState.lastKickMs = nowMs;
           }
@@ -351,9 +346,9 @@
       }
 
       /* =========================================================================
-         STRICT IMAGE POOLS, GLOBAL SEEN SET & 3.5s TIMEOUT PRELOADER
-         Deck A -> Pool 1 (Photography: Picsum + Wikimedia Commons)
-         Deck B -> Pool 2 (Art / Archives / Science: Cleveland + Chicago IIIF + NASA)
+         RF-READY NO-VPN IMAGE POOLS (DECOUPLED TIMEOUTS & LIGHT PREVIEWS)
+         Deck A -> Pool 1 (Photography: Wikimedia Photo Search + Random + iNaturalist + Picsum)
+         Deck B -> Pool 2 (Art / Archives / Science: NASA Light + Wikimedia Art/Archives + Met/Cleveland/Chicago)
          ========================================================================= */
       const seenUrls = new Set();
 
@@ -381,7 +376,7 @@
         return arr;
       }
 
-      async function fetchJsonWithTimeout(url, timeoutMs) {
+      async function fetchJsonWithTimeout(url, timeoutMs = API_TIMEOUT_MS) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
@@ -393,48 +388,7 @@
         }
       }
 
-      /* --- POOL 1 PROVIDERS (PHOTOGRAPHY) --- */
-      const PICSUM_RATIOS = [
-        [1280, 854],
-        [854, 1280],
-        [1080, 1080],
-        [1200, 900],
-        [900, 1200],
-        [1280, 720],
-        [880, 1100]
-      ];
-
-      async function discoverPicsumList() {
-        const page = randInt(1, 32);
-        const data = await fetchJsonWithTimeout(
-          `https://picsum.photos/v2/list?page=${page}&limit=25`,
-          2600
-        );
-        if (!Array.isArray(data)) return [];
-        const out = [];
-        for (const item of shuffleArray(data)) {
-          if (!item || !item.id || !item.width || !item.height) continue;
-          const scale = Math.min(1, 1280 / Math.max(item.width, item.height));
-          const w = Math.max(320, Math.round(item.width * scale));
-          const h = Math.max(320, Math.round(item.height * scale));
-          out.push(`https://picsum.photos/id/${encodeURIComponent(item.id)}/${w}/${h}`);
-        }
-        return out;
-      }
-
-      async function discoverPicsumSeeds() {
-        const out = [];
-        for (let i = 0; i < 6; i++) {
-          const [w, h] = PICSUM_RATIOS[randInt(0, PICSUM_RATIOS.length - 1)];
-          const seed = 'gb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
-          out.push(`https://picsum.photos/seed/${seed}/${w}/${h}`);
-        }
-        return out;
-      }
-
-      async function discoverWikimediaPhotos() {
-        const api = 'https://commons.wikimedia.org/w/api.php?action=query&generator=random&grnnamespace=6&grnlimit=14&prop=imageinfo&iiprop=url|mime&iiurlwidth=1280&format=json&origin=*';
-        const data = await fetchJsonWithTimeout(api, 2800);
+      function extractWikimediaThumbs(data) {
         const pages = data && data.query && data.query.pages;
         if (!pages) return [];
         const out = [];
@@ -442,78 +396,176 @@
           const info = pages[key] && pages[key].imageinfo && pages[key].imageinfo[0];
           if (!info) continue;
           const mime = (info.mime || '').toLowerCase();
-          if (mime !== 'image/jpeg' && mime !== 'image/png') continue;
+          if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') continue;
           const candidate = info.thumburl || info.url || '';
-          if (!/\.(jpe?g|png)$/i.test(candidate)) continue;
-          if (/\.(svg|pdf|djvu|tif|tiff|gif|webp)\./i.test(candidate)) continue;
+          if (!candidate || !/^https:\/\//i.test(candidate)) continue;
+          if (/\.svg$/i.test(candidate) || /\.pdf$/i.test(candidate) || /\.tif+$/i.test(candidate)) continue;
           out.push(candidate);
         }
         return shuffleArray(out);
       }
 
-      /* --- POOL 2 PROVIDERS (ART / ARCHIVES / SCIENCE) --- */
-      async function discoverClevelandArt() {
-        const skip = randInt(0, 34000);
-        const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&limit=15&skip=${skip}`;
-        const data = await fetchJsonWithTimeout(api, 2800);
-        const list = data && data.data;
-        if (!Array.isArray(list)) return [];
-        const out = [];
-        for (const item of shuffleArray(list)) {
-          const webUrl = item && item.images && item.images.web && item.images.web.url;
-          if (webUrl && /^https:\/\//i.test(webUrl)) {
-            out.push(webUrl);
-          }
-        }
-        return out;
-      }
-
-      async function discoverChicagoArt() {
-        const page = randInt(1, 1000);
-        const api = `https://api.artic.edu/api/v1/artworks?page=${page}&limit=16&fields=id,image_id,is_public_domain`;
-        const data = await fetchJsonWithTimeout(api, 2800);
-        const list = data && data.data;
-        const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
-        if (!Array.isArray(list)) return [];
-        const out = [];
-        for (const item of shuffleArray(list)) {
-          if (item && item.image_id && item.is_public_domain !== false) {
-            out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
-          }
-        }
-        return out;
-      }
-
-      const NASA_TOPICS = [
-        'nebula', 'apollo', 'saturn', 'cosmos', 'galaxy', 'jupiter',
-        'mars', 'eclipse', 'voyager', 'earth', 'hubble', 'lunar', 'supernova'
+      /* --- POOL 1: PHOTOGRAPHY (FAST RF-ACCESSIBLE SOURCES FIRST) --- */
+      const WIKI_PHOTO_QUERIES = [
+        'street photography', 'architectural photography', 'brutalist architecture',
+        'industrial landscape', 'night photography', 'fog landscape', 'desert photography',
+        'abandoned building', 'macro photography', 'analog photography', 'urbaniggers',
+        'subway station', 'mountain mist', 'ocean waves', 'forest canopy', 'aerial photography'
       ];
 
-      async function discoverNasaImages() {
+      async function discoverWikimediaCuratedPhotos() {
+        const topic = WIKI_PHOTO_QUERIES[randInt(0, WIKI_PHOTO_QUERIES.length - 1)].replace('urbaniggers', 'urban twilight');
+        const offset = randInt(0, 180);
+        // 800px is a standard pre-cached Wikimedia thumbnail bucket -> responds in ~150ms in RF without VPN
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent('filetype:bitmap ' + topic)}&gsrnamespace=6&gsrlimit=18&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return extractWikimediaThumbs(data);
+      }
+
+      async function discoverWikimediaRandomPhotos() {
+        const api = 'https://commons.wikimedia.org/w/api.php?action=query&generator=random&grnnamespace=6&grnlimit=20&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*';
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return extractWikimediaThumbs(data);
+      }
+
+      async function discoverINaturalistPhotos() {
+        const page = randInt(1, 250);
+        const api = `https://api.inaturalist.org/v1/observations?photos=true&quality_grade=research&per_page=18&page=${page}`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        const results = data && data.results;
+        if (!Array.isArray(results)) return [];
+        const out = [];
+        for (const obs of shuffleArray(results)) {
+          const photos = obs && obs.photos;
+          if (!Array.isArray(photos) || !photos[0] || !photos[0].url) continue;
+          // Medium (~500px-800px) loads fast and cleanly with anonymous CORS
+          const mediumUrl = photos[0].url.replace('square', 'medium').replace(/^http:\/\//i, 'https://');
+          out.push(mediumUrl);
+        }
+        return out;
+      }
+
+      const PICSUM_RATIOS = [
+        [960, 640], [640, 960], [800, 800], [960, 720], [720, 960]
+      ];
+
+      async function discoverPicsumFallback() {
+        const out = [];
+        for (let i = 0; i < 5; i++) {
+          const [w, h] = PICSUM_RATIOS[randInt(0, PICSUM_RATIOS.length - 1)];
+          const seed = 'gb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          out.push(`https://picsum.photos/seed/${seed}/${w}/${h}`);
+        }
+        return out;
+      }
+
+      /* --- POOL 2: ART / ARCHIVES / SCIENCE (LIGHT PREVIEWS, RF-ACCESSIBLE FIRST) --- */
+      const NASA_TOPICS = [
+        'nebula', 'apollo', 'saturn', 'cosmos', 'galaxy', 'jupiter',
+        'mars', 'eclipse', 'voyager', 'earth', 'hubble', 'lunar', 'supernova', 'cassini'
+      ];
+
+      async function discoverNasaLightImages() {
         const q = NASA_TOPICS[randInt(0, NASA_TOPICS.length - 1)];
-        const page = randInt(1, 5);
+        const page = randInt(1, 6);
         const api = `https://images-api.nasa.gov/search?media_type=image&q=${encodeURIComponent(q)}&page=${page}`;
-        const data = await fetchJsonWithTimeout(api, 2800);
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         const items = data && data.collection && data.collection.items;
         if (!Array.isArray(items)) return [];
         const out = [];
         for (const item of shuffleArray(items)) {
           const links = item && item.links;
           if (!Array.isArray(links)) continue;
+          // Prefer preview/thumb (~100-250KB) over multi-megabyte originals
+          let chosen = '';
           for (const lk of links) {
             if (!lk || !lk.href) continue;
-            const url = lk.href.replace(/^http:\/\//i, 'https://');
-            if (/\.(jpe?g|png)$/i.test(url)) {
-              out.push(url);
-              break;
+            const u = lk.href.replace(/^http:\/\//i, 'https://');
+            if (/\.(jpe?g|png|webp)$/i.test(u)) {
+              chosen = u;
+              if (lk.rel === 'preview' || /~(thumb|small|medium)\./i.test(u)) break;
             }
           }
-          if (out.length >= 16) break;
+          if (chosen) out.push(chosen);
+          if (out.length >= 18) break;
         }
         return out;
       }
 
-      /* --- STRICT CORS IMAGE LOADER + TAINT GUARD + 3.5s HARD TIMEOUT --- */
+      const WIKI_ART_ARCHIVE_QUERIES = [
+        'engraving anatomy', 'botanical illustration', 'medieval manuscript illumination',
+        'astronomical diagram historical', 'woodcut print', 'alchemical illustration',
+        'architectural blueprint historical', 'scientific illustration 19th century',
+        'japanese woodblock print', 'abstract painting museum', 'etching print',
+        'cartography historical map', 'microscope micrograph', 'constructivism art'
+      ];
+
+      async function discoverWikimediaArtArchives() {
+        const topic = WIKI_ART_ARCHIVE_QUERIES[randInt(0, WIKI_ART_ARCHIVE_QUERIES.length - 1)];
+        const offset = randInt(0, 140);
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent('filetype:bitmap ' + topic)}&gsrnamespace=6&gsrlimit=18&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return extractWikimediaThumbs(data);
+      }
+
+      async function discoverMetMuseumArt() {
+        // Met Museum Open Access (small primaryImageSmall ~150-300KB)
+        const searchTerms = ['painting', 'print', 'drawing', 'sculpture', 'manuscript', 'armor', 'textile'];
+        const term = searchTerms[randInt(0, searchTerms.length - 1)];
+        const searchData = await fetchJsonWithTimeout(
+          `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=${encodeURIComponent(term)}`,
+          3500
+        );
+        const ids = searchData && searchData.objectIDs;
+        if (!Array.isArray(ids) || ids.length === 0) return [];
+        const picks = [];
+        for (let i = 0; i < 5; i++) {
+          picks.push(ids[randInt(0, ids.length - 1)]);
+        }
+        const results = await Promise.allSettled(
+          picks.map((id) => fetchJsonWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, 3000))
+        );
+        const out = [];
+        for (const r of results) {
+          if (r.status === 'fulfilled' && r.value) {
+            const imgUrl = r.value.primaryImageSmall || r.value.primaryImage;
+            if (imgUrl && /^https:\/\//i.test(imgUrl)) out.push(imgUrl);
+          }
+        }
+        return out;
+      }
+
+      async function discoverClevelandArt() {
+        const skip = randInt(0, 34000);
+        const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&limit=14&skip=${skip}`;
+        const data = await fetchJsonWithTimeout(api, 3500);
+        const list = data && data.data;
+        if (!Array.isArray(list)) return [];
+        const out = [];
+        for (const item of shuffleArray(list)) {
+          const webUrl = item && item.images && item.images.web && item.images.web.url;
+          if (webUrl && /^https:\/\//i.test(webUrl)) out.push(webUrl);
+        }
+        return out;
+      }
+
+      async function discoverChicagoArt() {
+        const page = randInt(1, 800);
+        const api = `https://api.artic.edu/api/v1/artworks?page=${page}&limit=14&fields=id,image_id,is_public_domain`;
+        const data = await fetchJsonWithTimeout(api, 3500);
+        const list = data && data.data;
+        const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
+        if (!Array.isArray(list)) return [];
+        const out = [];
+        for (const item of shuffleArray(list)) {
+          if (item && item.image_id && item.is_public_domain !== false) {
+            out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/600,/0/default.jpg`);
+          }
+        }
+        return out;
+      }
+
+      /* --- STRICT CORS IMAGE LOADER WITH DEDICATED BINARY DOWNLOAD TIMEOUT --- */
       const corsVerifyCanvas = document.createElement('canvas');
       corsVerifyCanvas.width = 2;
       corsVerifyCanvas.height = 2;
@@ -532,7 +584,7 @@
             img.onload = null;
             img.onerror = null;
             try { img.src = ''; } catch (_) {}
-            reject(new Error('Slot timeout'));
+            reject(new Error('Image download timeout'));
           }, timeoutMs);
 
           const finishError = (err) => {
@@ -577,35 +629,48 @@
         });
       }
 
-      /* --- DECK CONTROLLER --- */
-      function createDeck(providers, minIntervalMs, maxIntervalMs) {
+      /* --- DECK CONTROLLER WITH 6-8s ORGANIC SYNTHESIS MORPHING --- */
+      function createDeck(providers, minHoldMs, maxHoldMs) {
         return {
           providers,
           urlStash: [],
           queue: [],
           inFlight: 0,
-          providerCursor: randInt(0, providers.length - 1),
+          providerCursor: 0,
           current: null,
           prev: null,
-          fadeStartMs: 0,
-          fadeDurationMs: 180,
+          morphStartMs: 0,
+          morphDurationMs: 7000, // 6-8s organic synthesis morph
+          morphProgress: 1,
           lastSwitchMs: 0,
-          nextSwitchDelayMs: randInt(minIntervalMs, maxIntervalMs),
-          minIntervalMs,
-          maxIntervalMs
+          nextSwitchDelayMs: randInt(minHoldMs, maxHoldMs),
+          minHoldMs,
+          maxHoldMs
         };
       }
 
+      // Fast RF-accessible providers placed at index 0 & 1 for sub-second cold start
       const deckA = createDeck(
-        [discoverWikimediaPhotos, discoverPicsumList, discoverPicsumSeeds],
-        5000,
-        8000
+        [
+          discoverWikimediaCuratedPhotos,
+          discoverWikimediaRandomPhotos,
+          discoverINaturalistPhotos,
+          discoverPicsumFallback
+        ],
+        7000,
+        10000
       );
 
       const deckB = createDeck(
-        [discoverClevelandArt, discoverChicagoArt, discoverNasaImages],
-        5200,
-        8000
+        [
+          discoverNasaLightImages,
+          discoverWikimediaArtArchives,
+          discoverMetMuseumArt,
+          discoverClevelandArt,
+          discoverChicagoArt
+        ],
+        7500,
+        11000
       );
 
       async function pullCandidateUrl(deck) {
@@ -622,9 +687,7 @@
             const urls = await deck.providers[idx]();
             if (Array.isArray(urls) && urls.length > 0) {
               for (const u of urls) {
-                if (!seenUrls.has(u)) {
-                  deck.urlStash.push(u);
-                }
+                if (!seenUrls.has(u)) deck.urlStash.push(u);
               }
               deck.urlStash = shuffleArray(deck.urlStash);
               while (deck.urlStash.length > 0) {
@@ -633,7 +696,7 @@
               }
             }
           } catch (_) {
-            // Silent abort, move to next source
+            // Silent fallback to next provider
           }
         }
         return null;
@@ -641,22 +704,22 @@
 
       async function pumpDeckWorker(deck) {
         deck.inFlight++;
-        const slotStart = performance.now();
         try {
           const url = await pullCandidateUrl(deck);
           if (!url) return;
-          const elapsed = performance.now() - slotStart;
-          const remaining = Math.max(900, SLOT_TIMEOUT_MS - elapsed);
-          const img = await loadCorsImageWithTimeout(url, remaining);
+          // Decoupled full download timeout: 9s on cold start, 5.5s once running
+          const imgTimeout = deck.current === null ? IMG_COLD_TIMEOUT_MS : IMG_WARM_TIMEOUT_MS;
+          const img = await loadCorsImageWithTimeout(url, imgTimeout);
 
           if (!deck.current) {
             deck.current = img;
+            deck.morphProgress = 1;
             deck.lastSwitchMs = performance.now();
           } else {
             deck.queue.push(img);
           }
         } catch (_) {
-          // Silent drop on timeout or CORS rejection
+          // Silent drop
         } finally {
           deck.inFlight--;
         }
@@ -664,23 +727,27 @@
 
       function maintainDeckQueue(deck) {
         const needed = QUEUE_TARGET - deck.queue.length + (deck.current ? 0 : 1);
-        const maxWorkers = 2;
+        // Race 3 workers on cold start so the fastest mirror illuminates the screen immediately
+        const maxWorkers = deck.current === null ? 3 : 2;
         while (deck.inFlight < maxWorkers && deck.inFlight < needed) {
           pumpDeckWorker(deck);
         }
       }
 
-      function advanceDeckFrame(deck, nowMs, instantCut) {
+      function advanceDeckFrame(deck, nowMs) {
+        // Do not interrupt an active morph before at least 85% completion — keeps transitions silky
+        if (deck.prev && deck.morphProgress < 0.85) return false;
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
         }
-        deck.prev = instantCut ? null : deck.current;
+        deck.prev = deck.current;
         deck.current = deck.queue.shift();
-        deck.fadeStartMs = nowMs;
-        deck.fadeDurationMs = instantCut ? 1 : 180;
+        deck.morphStartMs = nowMs;
+        deck.morphDurationMs = randInt(6000, 8000); // 6.0 - 8.0 seconds organic synthesis
+        deck.morphProgress = 0;
         deck.lastSwitchMs = nowMs;
-        deck.nextSwitchDelayMs = randInt(deck.minIntervalMs, deck.maxIntervalMs);
+        deck.nextSwitchDelayMs = deck.morphDurationMs + randInt(1200, 3200);
         maintainDeckQueue(deck);
         return true;
       }
@@ -711,6 +778,8 @@
 
       const deckABuf = makeBuffer(procW, procH, true);
       const deckBBuf = makeBuffer(procW, procH, true);
+      const deckATailBuf = makeBuffer(procW, procH, true);
+      const deckBTailBuf = makeBuffer(procW, procH, true);
       const fgBuf = makeBuffer(procW, procH, true);
       const seedBuf = makeBuffer(procW, procH, false);
       const prevFgBuf = makeBuffer(procW, procH, true);
@@ -735,14 +804,12 @@
         const ctx = crtOverlay.ctx;
         ctx.clearRect(0, 0, w, h);
 
-        // Fine CRT scanlines
         ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
         const step = w > 1400 ? 3 : 2;
         for (let y = 0; y < h; y += step) {
           ctx.fillRect(0, y, w, 1);
         }
 
-        // Soft kinescope vignette
         const cx = w * 0.5;
         const cy = h * 0.5;
         const rInner = Math.min(w, h) * 0.36;
@@ -755,7 +822,6 @@
         ctx.fillRect(0, 0, w, h);
       }
 
-      /* --- PRE-GENERATED 35mm ANALOG FILM GRAIN TILES --- */
       const GRAIN_SIZE = 256;
       const grainTiles = [];
       for (let t = 0; t < 4; t++) {
@@ -763,7 +829,6 @@
         const imgData = gb.ctx.createImageData(GRAIN_SIZE, GRAIN_SIZE);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
-          // Triangular/Gaussian-like silver-halide noise centered at 128
           const n = ((Math.random() + Math.random() + Math.random()) / 3 - 0.5) * 190;
           const v = Math.max(0, Math.min(255, Math.round(128 + n)));
           d[i] = v;
@@ -797,9 +862,14 @@
         procW += procW % 2;
         procH += procH % 2;
 
+        const alphaSet = new Set([
+          deckABuf, deckBBuf, deckATailBuf, deckBTailBuf,
+          fgBuf, prevFgBuf, lumaMaskBuf, lumaTempBuf
+        ]);
         const allProc = [
           ...ringBuffer,
-          deckABuf, deckBBuf, fgBuf, seedBuf, prevFgBuf, prevSeedBuf,
+          deckABuf, deckBBuf, deckATailBuf, deckBTailBuf,
+          fgBuf, seedBuf, prevFgBuf, prevSeedBuf,
           lumaMaskBuf, lumaTempBuf, chRBuf, chGBuf, chBBuf,
           chronoBuf, feedbackStepBuf, compBuf, smearBuf, postBuf
         ];
@@ -807,7 +877,7 @@
         for (const b of allProc) {
           b.canvas.width = procW;
           b.canvas.height = procH;
-          if (b === deckABuf || b === deckBBuf || b === fgBuf || b === prevFgBuf || b === lumaMaskBuf || b === lumaTempBuf) {
+          if (alphaSet.has(b)) {
             b.ctx.clearRect(0, 0, procW, procH);
           } else {
             b.ctx.fillStyle = '#000000';
@@ -822,7 +892,7 @@
       resizeAllBuffers();
 
       /* =========================================================================
-         IMAGE CONTAIN RENDERER & MIX MODES
+         ORGANIC 6-8s CONTAIN SYNTHESIS (OUTGOING TAIL LINGERS WHILE NEW EMERGES)
          ========================================================================= */
       function drawContain(ctx, img, w, h, alpha = 1) {
         if (!img) return;
@@ -842,24 +912,56 @@
         ctx.restore();
       }
 
-      function renderDeckToBuffer(deck, targetBuf, nowMs) {
-        const ctx = targetBuf.ctx;
-        ctx.clearRect(0, 0, procW, procH);
+      // Renders foreground synthesis AND separate lingering echo-tail buffer for 6-8s morph
+      function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
+        const fgCtx = fgTargetBuf.ctx;
+        const tailCtx = tailTargetBuf.ctx;
+        fgCtx.clearRect(0, 0, procW, procH);
+        tailCtx.clearRect(0, 0, procW, procH);
+
         if (!deck.current) return;
 
-        if (deck.prev && deck.fadeDurationMs > 1) {
-          const t = Math.min(1, (nowMs - deck.fadeStartMs) / deck.fadeDurationMs);
-          if (t < 1) {
-            drawContain(ctx, deck.prev, procW, procH, 1 - t);
-            drawContain(ctx, deck.current, procW, procH, t);
+        if (deck.prev && deck.morphDurationMs > 1) {
+          const rawT = Math.min(1, Math.max(0, (nowMs - deck.morphStartMs) / deck.morphDurationMs));
+          deck.morphProgress = rawT;
+
+          if (rawT < 1) {
+            // Smooth S-curve emergence for incoming image
+            const emerge = rawT * rawT * (3 - 2 * rawT);
+            // Asymmetric long-tail persistence: outgoing image holds body & tail longer (pow 0.62)
+            const linger = Math.pow(1 - rawT, 0.62);
+            // Mid-morph harmonic synthesis bloom (screen blend peaks in middle of 6-8s window)
+            const synthBloom = Math.sin(rawT * Math.PI);
+
+            // 1. Outgoing image lingers as foundation
+            drawContain(fgCtx, deck.prev, procW, procH, linger);
+
+            // 2. Incoming image emerges first via luminous screen synthesis, then solidifies
+            if (synthBloom > 0.02) {
+              fgCtx.save();
+              fgCtx.globalCompositeOperation = 'screen';
+              drawContain(fgCtx, deck.current, procW, procH, synthBloom * 0.65);
+              fgCtx.restore();
+            }
+            drawContain(fgCtx, deck.current, procW, procH, emerge);
+
+            // 3. Tail buffer keeps feeding the outgoing image's ghost into the 48-frame delay ring!
+            const tailPersistence = Math.pow(1 - rawT, 0.42);
+            drawContain(tailCtx, deck.prev, procW, procH, tailPersistence * 0.88);
+            tailCtx.save();
+            tailCtx.globalCompositeOperation = 'screen';
+            drawContain(tailCtx, deck.current, procW, procH, emerge * 0.85);
+            tailCtx.restore();
             return;
           }
           deck.prev = null;
+          deck.morphProgress = 1;
         }
-        drawContain(ctx, deck.current, procW, procH, 1);
+
+        drawContain(fgCtx, deck.current, procW, procH, 1);
+        drawContain(tailCtx, deck.current, procW, procH, 1);
       }
 
-      // Fallback software Hue Rotation (only executed if ctx.filter hue-rotate is unsupported)
       function applyHueRotateFallback(ctx, w, h, deg) {
         const rad = (deg * Math.PI) / 180;
         const cosA = Math.cos(rad);
@@ -880,9 +982,7 @@
         const imgData = ctx.getImageData(0, 0, w, h);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
-          const r = d[i];
-          const g = d[i + 1];
-          const b = d[i + 2];
+          const r = d[i], g = d[i + 1], b = d[i + 2];
           if ((r | g | b) === 0) continue;
           d[i] = r * m00 + g * m01 + b * m02;
           d[i + 1] = r * m10 + g * m11 + b * m12;
@@ -891,38 +991,32 @@
         ctx.putImageData(imgData, 0, 0);
       }
 
-      function buildHardLumaCut(srcA, srcB, mix, outCtx) {
+      // Soft organic Luma synthesis (smooth feather gradient instead of harsh binary threshold)
+      function buildOrganicLumaSynthesis(srcA, srcB, mix, outCtx) {
         outCtx.clearRect(0, 0, procW, procH);
         outCtx.drawImage(srcA, 0, 0);
 
         const mCtx = lumaMaskBuf.ctx;
         mCtx.clearRect(0, 0, procW, procH);
+        mCtx.drawImage(srcB, 0, 0);
 
-        if (SUPPORTS_CTX_FILTER) {
-          const brightPct = Math.round(55 + mix * 95);
-          mCtx.save();
-          mCtx.filter = `grayscale(100%) contrast(1400%) brightness(${brightPct}%)`;
-          mCtx.drawImage(srcB, 0, 0);
-          mCtx.restore();
+        const centerThresh = 215 - mix * 175;
+        const feather = 46; // Soft 46-level transition band for organic synthesis of A + B
+        const invFeather = 1 / (feather * 2);
 
-          // Convert black pixels of high-contrast mask into alpha=0 via RGB->alpha trick
-          const imgData = mCtx.getImageData(0, 0, procW, procH);
-          const d = imgData.data;
-          for (let i = 0; i < d.length; i += 4) {
-            d[i + 3] = d[i] > 127 ? d[i + 3] : 0;
+        const imgData = mCtx.getImageData(0, 0, procW, procH);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const luma = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+          let w = (luma - (centerThresh - feather)) * invFeather;
+          if (w <= 0) {
+            d[i + 3] = 0;
+          } else if (w < 1) {
+            const s = w * w * (3 - 2 * w);
+            d[i + 3] = (d[i + 3] * s) | 0;
           }
-          mCtx.putImageData(imgData, 0, 0);
-        } else {
-          mCtx.drawImage(srcB, 0, 0);
-          const thresh = Math.round(220 - mix * 180);
-          const imgData = mCtx.getImageData(0, 0, procW, procH);
-          const d = imgData.data;
-          for (let i = 0; i < d.length; i += 4) {
-            const luma = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-            if (luma < thresh) d[i + 3] = 0;
-          }
-          mCtx.putImageData(imgData, 0, 0);
         }
+        mCtx.putImageData(imgData, 0, 0);
 
         const tCtx = lumaTempBuf.ctx;
         tCtx.clearRect(0, 0, procW, procH);
@@ -935,11 +1029,11 @@
       }
 
       const SHOWCASE_MODES = ['motionEcho', 'cleanCrossfade', 'hardLuma'];
-      let currentModeIdx = 0; // Starts strictly with Motion Echo
+      let currentModeIdx = 0; // Starts with Motion Echo
       let prevModeIdx = 0;
       let modeTransitionStartMs = 0;
-      const MODE_TRANSITION_MS = 3500;
-      let nextModeSwitchMs = performance.now() + randInt(25000, 35000);
+      const MODE_TRANSITION_MS = 6500;
+      let nextModeSwitchMs = performance.now() + randInt(26000, 36000);
 
       function renderMixModePair(modeName, mix, outFgCtx, outSeedCtx) {
         outFgCtx.clearRect(0, 0, procW, procH);
@@ -948,10 +1042,14 @@
 
         const cA = deckABuf.canvas;
         const cB = deckBBuf.canvas;
+        const tA = deckATailBuf.canvas;
+        const tB = deckBTailBuf.canvas;
 
         if (modeName === 'motionEcho') {
-          // Sharp foreground tracks crossfader A/B; opposite deck injects into the delay tail
+          // Two-deck synthesis: Deck A and Deck B weave together with constant harmonic overlap
           const fgCurve = mix * mix * (3 - 2 * mix);
+          const overlapGlow = Math.sin(fgCurve * Math.PI) * 0.42;
+
           if (1 - fgCurve > 0.005) {
             outFgCtx.globalAlpha = 1 - fgCurve;
             outFgCtx.drawImage(cA, 0, 0);
@@ -960,31 +1058,56 @@
             outFgCtx.globalAlpha = fgCurve;
             outFgCtx.drawImage(cB, 0, 0);
           }
+          if (overlapGlow > 0.01) {
+            outFgCtx.save();
+            outFgCtx.globalCompositeOperation = 'screen';
+            outFgCtx.globalAlpha = overlapGlow;
+            outFgCtx.drawImage(fgCurve < 0.5 ? cB : cA, 0, 0);
+            outFgCtx.restore();
+          }
           outFgCtx.globalAlpha = 1;
 
-          // Complementary deck injection into delay ring buffer
-          outSeedCtx.globalAlpha = 0.82 * (1 - fgCurve) + 0.18;
-          outSeedCtx.drawImage(cB, 0, 0);
+          // Lingering tails of BOTH decks feed the 48-frame delay buffer simultaneously
+          outSeedCtx.globalAlpha = 0.84 * (1 - fgCurve) + 0.24;
+          outSeedCtx.drawImage(tB, 0, 0);
           outSeedCtx.globalCompositeOperation = 'screen';
-          outSeedCtx.globalAlpha = 0.82 * fgCurve + 0.18;
-          outSeedCtx.drawImage(cA, 0, 0);
+          outSeedCtx.globalAlpha = 0.84 * fgCurve + 0.24;
+          outSeedCtx.drawImage(tA, 0, 0);
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
         } else if (modeName === 'cleanCrossfade') {
-          if (1 - mix > 0.005) {
-            outFgCtx.globalAlpha = 1 - mix;
+          const weightA = Math.pow(1 - mix, 0.78);
+          const weightB = Math.pow(mix, 0.78);
+          if (weightA > 0.005) {
+            outFgCtx.globalAlpha = weightA;
             outFgCtx.drawImage(cA, 0, 0);
           }
-          if (mix > 0.005) {
+          if (weightB > 0.005) {
+            outFgCtx.save();
+            outFgCtx.globalCompositeOperation = 'screen';
+            outFgCtx.globalAlpha = Math.sin(mix * Math.PI) * 0.38;
+            outFgCtx.drawImage(cB, 0, 0);
+            outFgCtx.restore();
             outFgCtx.globalAlpha = mix;
             outFgCtx.drawImage(cB, 0, 0);
           }
           outFgCtx.globalAlpha = 1;
-          outSeedCtx.drawImage(outFgCtx.canvas, 0, 0);
+
+          outSeedCtx.globalAlpha = 1 - mix * 0.5;
+          outSeedCtx.drawImage(tA, 0, 0);
+          outSeedCtx.globalCompositeOperation = 'screen';
+          outSeedCtx.globalAlpha = 0.5 + mix * 0.5;
+          outSeedCtx.drawImage(tB, 0, 0);
+          outSeedCtx.globalCompositeOperation = 'source-over';
+          outSeedCtx.globalAlpha = 1;
         } else {
-          // hardLuma (Hard Luma Silhouette)
-          buildHardLumaCut(cA, cB, mix, outFgCtx);
+          buildOrganicLumaSynthesis(cA, cB, mix, outFgCtx);
           outSeedCtx.drawImage(outFgCtx.canvas, 0, 0);
+          outSeedCtx.globalCompositeOperation = 'screen';
+          outSeedCtx.globalAlpha = 0.35;
+          outSeedCtx.drawImage(mix < 0.5 ? tB : tA, 0, 0);
+          outSeedCtx.globalCompositeOperation = 'source-over';
+          outSeedCtx.globalAlpha = 1;
         }
       }
 
@@ -994,9 +1117,7 @@
       function computeChronoTaps(delayFrames, chronoSpread) {
         const maxTap = Math.min(RING_SIZE - 1, Math.max(1, Math.round(delayFrames)));
         const spread = Math.max(0, Math.round(chronoSpread));
-        if (spread === 0) {
-          return [maxTap, maxTap, maxTap];
-        }
+        if (spread === 0) return [maxTap, maxTap, maxTap];
         const lowTap = Math.max(1, maxTap - spread * 2);
         const highTap = Math.min(RING_SIZE - 1, Math.max(maxTap, lowTap + spread * 2));
         const midTap = Math.min(RING_SIZE - 1, Math.max(1, Math.round((lowTap + highTap) * 0.5)));
@@ -1009,7 +1130,6 @@
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
         const idxB = (ringWriteIdx - tapB + RING_SIZE) % RING_SIZE;
 
-        // Hardware-accelerated RGB channel extraction across delayed frames
         chRBuf.ctx.globalCompositeOperation = 'source-over';
         chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
         chRBuf.ctx.globalCompositeOperation = 'multiply';
@@ -1037,7 +1157,6 @@
         chronoBuf.ctx.drawImage(chBBuf.canvas, 0, 0);
         chronoBuf.ctx.globalCompositeOperation = 'source-over';
 
-        // Feedback Transform: Tunnel Zoom + Sub->Zoom Punch + Spin + Acid Hue
         const fCtx = feedbackStepBuf.ctx;
         fCtx.globalCompositeOperation = 'source-over';
         fCtx.fillStyle = '#000000';
@@ -1069,7 +1188,6 @@
           applyHueRotateFallback(fCtx, procW, procH, PARAMS.acidHue);
         }
 
-        // Luma Decay Gate: cuts gray feedback buildup cleanly to #000000
         if (PARAMS.lumaGate > 0.005) {
           const burnVal = Math.max(18, Math.round(255 * (1 - PARAMS.lumaGate * 0.38)));
           fCtx.globalCompositeOperation = 'color-burn';
@@ -1078,12 +1196,11 @@
           fCtx.globalCompositeOperation = 'source-over';
         }
 
-        // Write feedback + fresh seed into current Ring Buffer slot
         const writeSlot = ringBuffer[ringWriteIdx];
         writeSlot.ctx.globalCompositeOperation = 'source-over';
         writeSlot.ctx.drawImage(feedbackStepBuf.canvas, 0, 0);
         writeSlot.ctx.globalCompositeOperation = 'screen';
-        writeSlot.ctx.globalAlpha = 0.72;
+        writeSlot.ctx.globalAlpha = 0.74;
         writeSlot.ctx.drawImage(seedBuf.canvas, 0, 0);
         writeSlot.ctx.globalAlpha = 1;
         writeSlot.ctx.globalCompositeOperation = 'source-over';
@@ -1094,7 +1211,7 @@
       /* =========================================================================
          MAIN AUTOPILOT & RENDER LOOP
          ========================================================================= */
-      let startMs = performance.now();
+      const startMs = performance.now();
       let lastFrameMs = startMs;
       let stepAccumulatorMs = 0;
       let lastBassSwitchDeck = 'B';
@@ -1109,7 +1226,7 @@
         const hasA = deckA.current !== null;
         const hasB = deckB.current !== null;
 
-        // Strictly #000000 black canvas until at least one real frame is loaded & decoded
+        // Strictly #000000 black canvas until first real decoded image arrives
         if (!hasA && !hasB) {
           mainCtx.fillStyle = '#000000';
           mainCtx.fillRect(0, 0, viewW, viewH);
@@ -1117,51 +1234,52 @@
           return;
         }
 
-        // Autopilot Deck Switching (5-8s timer OR heavy bass hit with cooldown)
+        // Organic 6-8s Continuous Image Synthesis (never abrupt cuts)
         if (hasA && nowMs - deckA.lastSwitchMs >= deckA.nextSwitchDelayMs) {
-          advanceDeckFrame(deckA, nowMs, false);
+          advanceDeckFrame(deckA, nowMs);
         }
         if (hasB && nowMs - deckB.lastSwitchMs >= deckB.nextSwitchDelayMs) {
-          advanceDeckFrame(deckB, nowMs, false);
+          advanceDeckFrame(deckB, nowMs);
         }
 
+        // Bass hit gently initiates next 6-8s synthesis morph if current morph has settled
         if (audioState.kickTrigger) {
-          if (lastBassSwitchDeck === 'B' && hasA && nowMs - deckA.lastSwitchMs > 2300) {
-            if (advanceDeckFrame(deckA, nowMs, true)) {
+          if (lastBassSwitchDeck === 'B' && hasA && nowMs - deckA.lastSwitchMs > 6200) {
+            if (advanceDeckFrame(deckA, nowMs)) {
               lastBassSwitchDeck = 'A';
             }
-          } else if (hasB && nowMs - deckB.lastSwitchMs > 2300) {
-            if (advanceDeckFrame(deckB, nowMs, true)) {
+          } else if (hasB && nowMs - deckB.lastSwitchMs > 6200) {
+            if (advanceDeckFrame(deckB, nowMs)) {
               lastBassSwitchDeck = 'B';
             }
           }
         }
 
-        // Autopilot Mix Mode Rotation every 25-35s (smooth 3.5s blend)
+        // Smooth Mix Mode Evolution every 26-36s (6.5s dissolve)
         if (hasA && hasB && nowMs >= nextModeSwitchMs) {
           prevModeIdx = currentModeIdx;
           currentModeIdx = (currentModeIdx + 1) % SHOWCASE_MODES.length;
           modeTransitionStartMs = nowMs;
-          nextModeSwitchMs = nowMs + randInt(25000, 35000);
+          nextModeSwitchMs = nowMs + randInt(26000, 36000);
         }
 
-        // Render active frames into contain buffers
-        renderDeckToBuffer(deckA, deckABuf, nowMs);
-        renderDeckToBuffer(deckB, deckBBuf, nowMs);
+        // Render 6-8s synthesis & lingering tails for both decks
+        renderDeckSynthesis(deckA, deckABuf, deckATailBuf, nowMs);
+        renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, nowMs);
 
-        // Crossfader A/B slow sinusoidal LFO (~23s period)
+        // Crossfader oscillates in synthesis zone (0.14 .. 0.86) on ~23s LFO so two decks always co-synthesize
         const elapsedSec = (nowMs - startMs) * 0.001;
-        let crossfader = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 23.0) - Math.PI * 0.5);
+        let crossfader = 0.5 + 0.38 * Math.sin(elapsedSec * (TAU / 23.0) - Math.PI * 0.35);
         if (hasA && !hasB) crossfader = 0;
         else if (!hasA && hasB) crossfader = 1;
 
-        // Mix Decks (with smooth mode dissolve if switching)
         const currentModeName = SHOWCASE_MODES[currentModeIdx];
         renderMixModePair(currentModeName, crossfader, fgBuf.ctx, seedBuf.ctx);
 
         if (prevModeIdx !== currentModeIdx) {
-          const blendT = Math.min(1, (nowMs - modeTransitionStartMs) / MODE_TRANSITION_MS);
-          if (blendT < 1) {
+          const rawBlend = Math.min(1, (nowMs - modeTransitionStartMs) / MODE_TRANSITION_MS);
+          const blendT = rawBlend * rawBlend * (3 - 2 * rawBlend);
+          if (rawBlend < 1) {
             renderMixModePair(SHOWCASE_MODES[prevModeIdx], crossfader, prevFgBuf.ctx, prevSeedBuf.ctx);
 
             fgBuf.ctx.save();
@@ -1182,7 +1300,6 @@
           }
         }
 
-        // Fixed 60Hz timebase stepping for Ring Buffer across 60Hz/120Hz/144Hz screens
         const dtMs = Math.min(50, Math.max(0, nowMs - lastFrameMs));
         lastFrameMs = nowMs;
         stepAccumulatorMs += dtMs;
@@ -1196,7 +1313,7 @@
           stepRingBuffer();
         }
 
-        // Composite Feedback Tail + Sharp Dry Foreground (Foreground Clarity = 65%)
+        // Composite Feedback Tail + Dry Foreground Synthesis (Foreground Clarity = 65%)
         const cCtx = compBuf.ctx;
         cCtx.globalCompositeOperation = 'source-over';
         cCtx.fillStyle = '#000000';
@@ -1225,15 +1342,15 @@
 
         const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + audioReactive);
 
-        // 1. Pixel Matrix / Smear (breathing on 29s LFO + audio attenuator)
+        // 1. Pixel Matrix / Smear (29s LFO)
         const pixelEnv = modDrive * (0.30 + 0.70 * Math.pow(lfo29, 1.5));
         if (pixelEnv > 0.01) {
           const sCtx = smearBuf.ctx;
           sCtx.save();
-          sCtx.globalAlpha = 0.74;
-          const driftX = Math.sin(elapsedSec * 1.1) * (1.2 + pixelEnv * 6);
+          sCtx.globalAlpha = 0.80;
+          const driftX = Math.sin(elapsedSec * 0.85) * (1.2 + pixelEnv * 6);
           sCtx.drawImage(smearBuf.canvas, driftX, 0);
-          sCtx.globalAlpha = 0.34;
+          sCtx.globalAlpha = 0.30;
           sCtx.drawImage(compBuf.canvas, 0, 0);
           sCtx.restore();
 
@@ -1251,13 +1368,13 @@
           cCtx.globalAlpha = Math.min(0.42, pixelEnv * 0.85);
           cCtx.drawImage(smearBuf.canvas, 0, 0);
           cCtx.imageSmoothingEnabled = false;
-          cCtx.globalAlpha = Math.min(0.48, pixelEnv * 0.95);
+          cCtx.globalAlpha = Math.min(0.46, pixelEnv * 0.92);
           cCtx.drawImage(pixBuf.canvas, 0, 0, pw, ph, 0, 0, procW, procH);
           cCtx.imageSmoothingEnabled = true;
           cCtx.restore();
         }
 
-        // 2. RGB Split (Chromatic R/B Shift breathing on 19s LFO + audio attenuator)
+        // 2. RGB Split (19s LFO)
         const rgbShift = (0.8 + lfo19 * 3.6) * (0.45 + modDrive * 3.2);
         const pCtx = postBuf.ctx;
         if (rgbShift > 0.35) {
@@ -1299,11 +1416,10 @@
           pCtx.drawImage(compBuf.canvas, 0, 0);
         }
 
-        // Output synthesized frame to Fullscreen Display Canvas
         mainCtx.globalCompositeOperation = 'source-over';
         mainCtx.drawImage(postBuf.canvas, 0, 0, viewW, viewH);
 
-        // 3. 35mm Film Grain (breathing on 41s LFO)
+        // 3. 35mm Film Grain (41s LFO)
         const grainAlpha = 0.065 + lfo41 * 0.075 + modDrive * 0.08;
         grainFrameCursor = (grainFrameCursor + 1) & 3;
         const gTile = grainTiles[grainFrameCursor];
@@ -1320,7 +1436,7 @@
         }
         mainCtx.restore();
 
-        // 4. CRT TV Raster (Scanlines + Kinescope Vignette breathing on 41s & 19s LFOs)
+        // 4. CRT TV Raster (41s & 19s LFOs)
         const crtAlpha = 0.48 + lfo41 * 0.24 + lfo19 * 0.10;
         mainCtx.save();
         mainCtx.globalCompositeOperation = 'source-over';
@@ -1329,7 +1445,6 @@
         mainCtx.restore();
       }
 
-      // Kick off preloading immediately & start render loop
       maintainDeckQueue(deckA);
       maintainDeckQueue(deckB);
       requestAnimationFrame(renderFrame);
