@@ -780,17 +780,55 @@
       'use strict';
 
       /* =========================================================================
-         YANDEX.METRIKA (115072492) NON-BLOCKING GOAL HELPER
+         DUAL ANALYTICS: YANDEX.METRIKA (115072492) + GOATCOUNTER
          ========================================================================= */
       const YM_ID = 115072492;
+      const GC_ENDPOINT = 'https://gazonbalon.goatcounter.com/count';
 
-      function trackEvent(goalId, goalTitle) {
+      function sendGcPixel(pathStr, titleStr, isEvent) {
+        try {
+          const params = new URLSearchParams({
+            p: pathStr,
+            t: titleStr || document.title || 'gazonbalon',
+            r: document.referrer || '',
+            rnd: Math.random().toString(36).slice(2, 10)
+          });
+          if (isEvent) params.set('e', 'true');
+          const img = new Image();
+          img.referrerPolicy = 'no-referrer-when-downgrade';
+          img.src = `${GC_ENDPOINT}?${params.toString()}`;
+        } catch (_) {}
+      }
+
+      function trackEvent(eventId, eventTitle) {
+        // 1. Yandex.Metrika Goal
         try {
           if (typeof window.ym === 'function') {
-            window.ym(YM_ID, 'reachGoal', goalId, { title: goalTitle || goalId });
+            window.ym(YM_ID, 'reachGoal', eventId, { title: eventTitle || eventId });
+          }
+        } catch (_) {}
+
+        // 2. GoatCounter Event (with pixel fallback)
+        try {
+          if (window.goatcounter && typeof window.goatcounter.count === 'function') {
+            window.goatcounter.count({
+              path: eventId,
+              title: eventTitle || eventId,
+              event: true
+            });
+          } else {
+            sendGcPixel(eventId, eventTitle || eventId, true);
           }
         } catch (_) {}
       }
+
+      // Automatic GoatCounter fallback pageview if count.js is blocked by Safari ITP / AdBlock
+      setTimeout(() => {
+        if (!window.goatcounter || typeof window.goatcounter.count !== 'function') {
+          const cleanPath = window.location.pathname || '/';
+          sendGcPixel(cleanPath, document.title, false);
+        }
+      }, 2500);
 
 
       /* =========================================================================
@@ -3335,5 +3373,7 @@
   </script>
   <noscript><div><img src="https://mc.yandex.ru/watch/115072492" style="position:absolute; left:-9999px;" alt="" /></div></noscript>
   <!-- /Yandex.Metrika counter -->
+  <script data-goatcounter="https://gazonbalon.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.js"></script>
 </body>
 </html>
