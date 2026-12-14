@@ -811,6 +811,148 @@
         });
       }
 
+      /* --- AUTOMATIC ARCHIVAL FRAME / PASSE-PARTOUT / BOOK-MARGIN TRIMMER --- */
+      const trimScanCanvas = document.createElement('canvas');
+      trimScanCanvas.width = 96;
+      trimScanCanvas.height = 96;
+      const trimScanCtx = trimScanCanvas.getContext('2d', { willReadFrequently: true });
+
+      async function prepareBorderlessDrawable(img) {
+        const iw = img.naturalWidth || img.width;
+        const ih = img.naturalHeight || img.height;
+        if (!iw || !ih) throw new Error('Invalid image dimensions');
+
+        const S = 96;
+        trimScanCtx.clearRect(0, 0, S, S);
+        trimScanCtx.drawImage(img, 0, 0, S, S);
+        const data = trimScanCtx.getImageData(0, 0, S, S).data;
+
+        function lineStats(side, idx) {
+          const s0 = 13;
+          const s1 = 83;
+          const count = s1 - s0;
+          let sumR = 0, sumG = 0, sumB = 0;
+          for (let k = s0; k < s1; k++) {
+            let px = 0, py = 0;
+            if (side === 0) { px = k; py = idx; }               // top
+            else if (side === 1) { px = k; py = S - 1 - idx; }  // bottom
+            else if (side === 2) { px = idx; py = k; }          // left
+            else { px = S - 1 - idx; py = k; }                  // right
+            const o = (py * S + px) * 4;
+            sumR += data[o];
+            sumG += data[o + 1];
+            sumB += data[o + 2];
+          }
+          const mR = sumR / count;
+          const mG = sumG / count;
+          const mB = sumB / count;
+
+          let varSum = 0;
+          for (let k = s0; k < s1; k++) {
+            let px = 0, py = 0;
+            if (side === 0) { px = k; py = idx; }
+            else if (side === 1) { px = k; py = S - 1 - idx; }
+            else if (side === 2) { px = idx; py = k; }
+            else { px = S - 1 - idx; py = k; }
+            const o = (py * S + px) * 4;
+            const dR = data[o] - mR;
+            const dG = data[o + 1] - mG;
+            const dB = data[o + 2] - mB;
+            varSum += (dR * dR + dG * dG + dB * dB) / 3;
+          }
+          return { mR, mG, mB, std: Math.sqrt(varSum / count) };
+        }
+
+        function detectSideTrim(side) {
+          const maxScan = 30; // up to 31% per side
+          const ref = lineStats(side, 0);
+          const minCh = Math.min(ref.mR, ref.mG, ref.mB);
+          const maxCh = Math.max(ref.mR, ref.mG, ref.mB);
+          const isPaperOrBar =
+            ref.std < 11.0 ||
+            (minCh > 198 && (maxCh - minCh) < 44 && ref.std < 19.0) ||
+            (maxCh < 26 && ref.std < 15.0);
+
+          if (!isPaperOrBar) {
+            return 2; // 2/96 (~2.1%) subtle edge anti-bleed only
+          }
+
+          let trim = 1;
+          for (let i = 1; i < maxScan; i++) {
+            const st = lineStats(side, i);
+            const dist = Math.hypot(st.mR - ref.mR, st.mG - ref.mG, st.mB - ref.mB);
+            if (dist < 24.0 && st.std < 19.0) {
+              trim = i + 1;
+              continue;
+            }
+            // Jump across thin inner rectangular engraving border lines (1..4 px thick)
+            let jumpedLine = false;
+            for (let look = 1; look <= 4; look++) {
+              if (i + look < maxScan) {
+                const after = lineStats(side, i + look);
+                const afterDist = Math.hypot(after.mR - ref.mR, after.mG - ref.mG, after.mB - ref.mB);
+                if (afterDist < 24.0 && after.std < 19.0) {
+                  jumpedLine = true;
+                  break;
+                }
+              }
+            }
+            if (jumpedLine) {
+              trim = i + 1;
+              continue;
+            }
+            // Step 3 extra units past the rectangular border edge so zero frame line remains
+            trim = Math.min(maxScan + 3, i + 3);
+            break;
+          }
+          return trim;
+        }
+
+        const tTop = detectSideTrim(0);
+        const tBot = detectSideTrim(1);
+        const tLeft = detectSideTrim(2);
+        const tRight = detectSideTrim(3);
+
+        // Reject scans that are mostly blank paper with a tiny centered vignette/stamp
+        if (tTop + tBot >= 52 || tLeft + tRight >= 52) {
+          throw new Error('Excessive page margin / small vignette rejected');
+        }
+
+        const sx = Math.round((tLeft / S) * iw);
+        const sy = Math.round((tTop / S) * ih);
+        const sw = Math.max(64, iw - sx - Math.round((tRight / S) * iw));
+        const sh = Math.max(64, ih - sy - Math.round((tBot / S) * ih));
+
+        // Also check center interior: reject pure text pages / diagrams on stark white paper (>58% near-white pixels)
+        let whiteCount = 0;
+        let sampleCount = 0;
+        for (let py = tTop + 4; py < S - tBot - 4; py += 2) {
+          for (let px = tLeft + 4; px < S - tRight - 4; px += 2) {
+            const o = (py * S + px) * 4;
+            if (data[o] > 228 && data[o + 1] > 224 && data[o + 2] > 212) {
+              whiteCount++;
+            }
+            sampleCount++;
+          }
+        }
+        if (sampleCount > 20 && (whiteCount / sampleCount) > 0.58) {
+          throw new Error('Stark white document page rejected');
+        }
+
+        if (typeof window.createImageBitmap === 'function') {
+          try {
+            return await createImageBitmap(img, sx, sy, sw, sh);
+          } catch (_) {}
+        }
+
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = sw;
+        cropCanvas.height = sh;
+        const cCtx = cropCanvas.getContext('2d', { alpha: false });
+        cCtx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        return cropCanvas;
+      }
+
       /* =========================================================================
          SEQUENTIAL 4-CORNER ANCHOR & CONTINUOUS EDGE-PANNING FRAME WRAPPER
          Order:
@@ -923,15 +1065,8 @@
           const imgTimeout = deck.current === null ? IMG_COLD_TIMEOUT_MS : IMG_WARM_TIMEOUT_MS;
           const img = await loadCorsImageWithTimeout(url, imgTimeout);
 
-          // Pre-create GPU ImageBitmap off the main render path to eliminate first-draw texture upload hiccup
-          let drawable = img;
-          if (typeof window.createImageBitmap === 'function') {
-            try {
-              drawable = await createImageBitmap(img);
-            } catch (_) {
-              drawable = img;
-            }
-          }
+          // Strip any museum passe-partout / book margin / rectangular engraving frame & pre-upload GPU ImageBitmap
+          const drawable = await prepareBorderlessDrawable(img);
 
           if (!deck.current) {
             const now = performance.now();
@@ -1182,37 +1317,36 @@
         ctx.restore();
       }
 
-      // Draw RGB-separated prismatic wave of an incoming/outgoing frame without any pixel readback
+      // Draw RGB-separated prismatic wave directly from full 2x source image (ZERO intermediate procW x procH rectangle edge!)
       function drawPrismaticWave(targetCtx, frame, w, h, bell, emerge, nowMs) {
-        const drift = Math.sin(emerge * Math.PI) * 14;
         const pCtx = prismTmpBuf.ctx;
 
-        // Red wave (arrives slightly ahead along diagonal)
+        // Temporal-diagonal Red/Magenta wave (drawn directly via 2x source pan -> fills 100% of w x h with zero border)
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.fillStyle = '#000000';
         pCtx.fillRect(0, 0, w, h);
-        drawAnchoredCoverPan(pCtx, frame, w, h, 1, nowMs + 420);
+        drawAnchoredCoverPan(pCtx, frame, w, h, 1, nowMs + 650);
         pCtx.globalCompositeOperation = 'multiply';
-        pCtx.fillStyle = '#ff2255';
+        pCtx.fillStyle = '#ff2266';
         pCtx.fillRect(0, 0, w, h);
         targetCtx.save();
         targetCtx.globalCompositeOperation = 'screen';
         targetCtx.globalAlpha = bell * 0.72;
-        targetCtx.drawImage(prismTmpBuf.canvas, drift, -drift * 0.4);
+        targetCtx.drawImage(prismTmpBuf.canvas, 0, 0);
         targetCtx.restore();
 
-        // Cyan/Blue counter-wave (arrives slightly behind)
+        // Temporal-diagonal Cyan/Blue counter-wave (drawn at 0,0 -> zero shifted rectangle edges!)
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.fillStyle = '#000000';
         pCtx.fillRect(0, 0, w, h);
-        drawAnchoredCoverPan(pCtx, frame, w, h, 1, Math.max(frame.bornMs, nowMs - 420));
+        drawAnchoredCoverPan(pCtx, frame, w, h, 1, Math.max(frame.bornMs, nowMs - 650));
         pCtx.globalCompositeOperation = 'multiply';
         pCtx.fillStyle = '#22ddff';
         pCtx.fillRect(0, 0, w, h);
         targetCtx.save();
         targetCtx.globalCompositeOperation = 'screen';
         targetCtx.globalAlpha = bell * 0.72;
-        targetCtx.drawImage(prismTmpBuf.canvas, -drift, drift * 0.4);
+        targetCtx.drawImage(prismTmpBuf.canvas, 0, 0);
         targetCtx.restore();
       }
 
@@ -1526,7 +1660,8 @@
 
         // Outward-expanding borderless scale (>= 1.008 so spin rotation NEVER exposes rectangular canvas corners!)
         const spinRad = ((PARAMS.spin * timeScale) * Math.PI) / 180;
-        const minCoverForSpin = 1.006 + Math.abs(spinRad) * 1.85;
+        const aspectMax = Math.max(procW / procH, procH / procW);
+        const minCoverForSpin = Math.cos(Math.abs(spinRad)) + Math.sin(Math.abs(spinRad)) * aspectMax + 0.016;
         const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + smoothedSubPunch * PARAMS.subZoomPunch * 0.065) * timeScale;
         const zoomScale = Math.max(minCoverForSpin, Math.min(1.28, rawZoom));
         const dynFeedback = Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
@@ -1719,7 +1854,7 @@
           const sCtx = smearBuf.ctx;
           const driftX = Math.sin(elapsedSec * 0.55) * (1.5 + smearEnv * 5.5);
           const driftY = Math.cos(elapsedSec * 0.42) * (1.0 + smearEnv * 3.5);
-          const overscan = 1.018;
+          const overscan = 1.055;
           const sw = procW * overscan;
           const sh = procH * overscan;
 
@@ -1785,22 +1920,22 @@
         mainCtx.globalCompositeOperation = 'source-over';
         mainCtx.drawImage(postBuf.canvas, 0, 0, viewW, viewH);
 
-        // 3. 35mm Analog Film Grain
+        // 3. 35mm Analog Film Grain (single seamless full-canvas pattern fill — zero tile seams)
         const grainAlpha = 0.055 + lfo41 * 0.065 + modDrive * 0.07;
         grainFrameCursor = (grainFrameCursor + 1) & 3;
         const gTile = grainTiles[grainFrameCursor];
-        const ox = -randInt(0, GRAIN_SIZE - 1);
-        const oy = -randInt(0, GRAIN_SIZE - 1);
-
-        mainCtx.save();
-        mainCtx.globalCompositeOperation = 'overlay';
-        mainCtx.globalAlpha = Math.min(0.20, grainAlpha);
-        for (let y = oy; y < viewH; y += GRAIN_SIZE) {
-          for (let x = ox; x < viewW; x += GRAIN_SIZE) {
-            mainCtx.drawImage(gTile, x, y);
-          }
+        const ox = randInt(0, GRAIN_SIZE - 1);
+        const oy = randInt(0, GRAIN_SIZE - 1);
+        const pat = mainCtx.createPattern(gTile, 'repeat');
+        if (pat) {
+          mainCtx.save();
+          mainCtx.globalCompositeOperation = 'overlay';
+          mainCtx.globalAlpha = Math.min(0.20, grainAlpha);
+          mainCtx.translate(-ox, -oy);
+          mainCtx.fillStyle = pat;
+          mainCtx.fillRect(0, 0, viewW + ox, viewH + oy);
+          mainCtx.restore();
         }
-        mainCtx.restore();
 
         // 4. CRT TV Raster
         const crtAlpha = 0.44 + lfo41 * 0.22 + lfo19 * 0.08;
