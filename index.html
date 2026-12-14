@@ -113,7 +113,7 @@
         delayFeedback: 0.90,        // 90%
         delayTime: 45,              // 45 frames (out of 48-frame Ring Buffer)
         tunnelZoom: 3.5,            // +3.5% outward expansion (eliminates shrinking rectangle frame!)
-        subZoomPunch: 1.00,         // 100%
+        subZoomPunch: 0.35,         // 35% viscous breathing only (no kick jerks)
         spin: 0.15,                 // 0.15 deg fluid drift
         acidHue: 52,                // 52 deg multicolor psychedelic tail shift
         chronoRGB: 16,              // 16 frames temporal R/G/B offset
@@ -395,15 +395,10 @@
         const bassEnergy = rawSub * 0.7 + rawLow * 0.3;
         audioState.subAvg = audioState.subAvg * 0.94 + bassEnergy * 0.06;
 
-        const delta = bassEnergy - audioState.subAvg;
-        if (bassEnergy > 0.28 && delta > 0.11) {
-          audioState.subPunch = Math.min(1.0, audioState.subPunch + delta * 2.4);
-          if (nowMs - audioState.lastKickMs > 1800) {
-            audioState.kickTrigger = true;
-            audioState.lastKickMs = nowMs;
-          }
-        }
-        audioState.subPunch *= 0.89;
+        const delta = Math.max(0, bassEnergy - audioState.subAvg);
+        // Viscous continuous bass swell (no sharp transient impulse spikes)
+        const targetSwell = Math.min(1.0, bassEnergy * 0.45 + delta * 0.95);
+        audioState.subPunch += (targetSwell - audioState.subPunch) * 0.04;
       }
 
       /* =========================================================================
@@ -453,7 +448,7 @@
         const lic = ((ext.LicenseShortName && ext.LicenseShortName.value) || '').trim();
         const copyright = ((ext.Copyrighted && ext.Copyrighted.value) || '').trim().toLowerCase();
         const usage = ((ext.UsageTerms && ext.UsageTerms.value) || '').trim();
-        // Immediately reject any license requiring attribution, share-alike, non-commercial, or derivatives lock
+        // Reject any license requiring attribution, share-alike, non-commercial, or derivatives lock
         if (/\b(by|sa|nc|nd|gfdl|fair\s*use|non-free)\b/i.test(lic) || /\b(by|sa|nc|nd|gfdl)\b/i.test(usage)) {
           return false;
         }
@@ -481,52 +476,72 @@
         return shuffleArray(out);
       }
 
-      // CirrusSearch filter: restricts search on Wikimedia server-side to CC0 (Q6938433) or Public Domain (Q19652)
-      const WIKI_PD_FILTER = 'filetype:bitmap (haswbstatement:P275=Q6938433 OR incategory:"CC-Zero" OR incategory:"PD-old-100" OR incategory:"PD-USGov") ';
-
-      /* --- POOL 1: PHOTOGRAPHY (100% CC0 / PUBLIC DOMAIN / NO ATTRIBUTION) --- */
-      const WIKI_PHOTO_QUERIES = [
-        'architecture', 'industrial', 'night', 'fog', 'desert',
-        'ruins', 'macro', 'landscape', 'railway', 'mountain',
-        'ocean', 'forest', 'aerial', 'bridge', 'texture', 'storm'
-      ];
-
-      async function discoverWikimediaCuratedPhotos() {
-        const topic = WIKI_PHOTO_QUERIES[randInt(0, WIKI_PHOTO_QUERIES.length - 1)];
-        const offset = randInt(0, 120);
-        const q = WIKI_PD_FILTER + topic;
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
-        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
-        return extractWikimediaThumbs(data);
+      // Take a small random sample (max 2-3 URLs) per API batch so no single museum or batch monopolizes the queue!
+      function takeRandomSubset(arr, maxItems = 3) {
+        if (!Array.isArray(arr) || arr.length === 0) return [];
+        const copy = shuffleArray([...arr]);
+        return copy.slice(0, maxItems);
       }
 
+      // CirrusSearch filter: restricts search on Wikimedia server-side to CC0 (Q6938433) or Public Domain
+      const WIKI_PD_FILTER = 'filetype:bitmap (haswbstatement:P275=Q6938433 OR incategory:"CC-Zero" OR incategory:"PD-old-100" OR incategory:"PD-Japan" OR incategory:"PD-China" OR incategory:"PD-India" OR incategory:"PD-Art_(PD-old-100)" OR incategory:"PD-USGov") ';
+
+      /* =========================================================================
+         POOL 1: WORLD PHOTOGRAPHY, SACRED ARCHITECTURE & EXPEDITION ARCHIVES (CC0 / PD)
+         Balanced across Japan, China, India, Southeast Asia, Middle East, Africa & Nature
+         ========================================================================= */
+
+      // 1A. Wikimedia East/South Asian, Islamic & World Architecture / Photography (Strict CC0/PD)
+      const WIKI_WORLD_ARCH_PHOTO_QUERIES = [
+        'Kyoto temple pagoda', 'shinto shrine torii', 'Meiji Japan photograph',
+        'Chinese pagoda garden', 'Forbidden City architecture', 'shan shui landscape',
+        'Varanasi ghat temple', 'Rajasthani stepwell palace', 'Mughal architecture jali',
+        'Angkor Wat ruins', 'Borobudur stupa', 'Bagan pagoda fog',
+        'Isfahan mosque muqarnas', 'Samarkand tilework dome', 'Cairo courtyard mashrabiya',
+        'Timbuktu mud architecture', 'Ethiopian rock temple', 'Himalaya monastery mist',
+        'bamboo forest mist', 'monsoon river landscape', 'volcanic desert aerial'
+      ];
+
+      async function discoverWikimediaWorldArchPhotos() {
+        const topic = WIKI_WORLD_ARCH_PHOTO_QUERIES[randInt(0, WIKI_WORLD_ARCH_PHOTO_QUERIES.length - 1)];
+        const offset = randInt(0, 65);
+        const q = WIKI_PD_FILTER + topic;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return takeRandomSubset(extractWikimediaThumbs(data), 3);
+      }
+
+      // 1B. Wikimedia Global CC0 Photography Categories
       const WIKI_CC0_CATEGORIES = [
-        'Category:Photographs_by_Unsplash',
-        'Category:CC-Zero_photographs',
-        'Category:Images_from_PxHere',
-        'Category:PD-USGov-NOAA',
-        'Category:PD-USGov-Interior'
+        'Photographs_by_Unsplash',
+        'CC-Zero_photographs',
+        'Images_from_PxHere',
+        'PD-Japan-oldphoto',
+        'PD-India'
       ];
 
       async function discoverWikimediaCC0Photos() {
         const cat = WIKI_CC0_CATEGORIES[randInt(0, WIKI_CC0_CATEGORIES.length - 1)];
-        const q = `filetype:bitmap incategory:"${cat.replace('Category:', '')}"`;
-        const offset = randInt(0, 200);
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+        const q = `filetype:bitmap incategory:"${cat}"`;
+        const offset = randInt(0, 160);
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
-        return extractWikimediaThumbs(data);
+        return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      const LOC_PHOTO_TOPICS = [
-        'industrial', 'landscape', 'architecture', 'railroad', 'factory',
-        'harbor', 'bridge', 'expedition', 'observatory', 'machinery', 'aerial', 'canyon'
+      // 1C. Library of Congress World Archival Photographs (Japan, China, India, Persia, Silk Road — PD / No Known Restrictions)
+      const LOC_WORLD_PHOTO_TOPICS = [
+        'Japan temple', 'Tokyo street', 'Kyoto shrine', 'Yokohama harbor',
+        'China pagoda', 'Peking architecture', 'Great Wall China', 'Yangtze river',
+        'India temple', 'Benares river', 'Taj Mahal Agra', 'Himalaya mountain',
+        'Samarkand architecture', 'Persia mosque', 'Jerusalem courtyard', 'Cairo street',
+        'Java temple', 'Ceylon architecture', 'Siam pagoda'
       ];
 
-      // NEW SOURCE 1: Library of Congress Prints & Photographs (No Known Copyright Restrictions / Public Domain)
-      async function discoverLibraryOfCongressPhotos() {
-        const q = LOC_PHOTO_TOPICS[randInt(0, LOC_PHOTO_TOPICS.length - 1)];
-        const page = randInt(1, 15);
-        const api = `https://www.loc.gov/photos/?q=${encodeURIComponent(q)}&fo=json&c=25&sp=${page}`;
+      async function discoverLibraryOfCongressWorldPhotos() {
+        const q = LOC_WORLD_PHOTO_TOPICS[randInt(0, LOC_WORLD_PHOTO_TOPICS.length - 1)];
+        const page = randInt(1, 6);
+        const api = `https://www.loc.gov/photos/?q=${encodeURIComponent(q)}&fo=json&c=24&sp=${page}`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         const results = data && data.results;
         if (!Array.isArray(results)) return [];
@@ -547,13 +562,18 @@
           }
           if (chosen) out.push(chosen);
         }
-        return out;
+        return takeRandomSubset(out, 3);
       }
 
-      // iNaturalist STRICT CC0 ONLY (photo_license=cc0 -> zero NC, zero attribution requirement)
+      // 1D. iNaturalist Global Biomes & Asian/Tropical Flora/Fauna (Strict CC0 ONLY: photo_license=cc0)
+      // place_id: 6737=Japan, 6903=China, 6681=India, 6966=Indonesia, 97392=Asia, 97391=Africa, 0=Worldwide
+      const INAT_PLACE_IDS = [6737, 6903, 6681, 6966, 97392, 97391, 0];
+
       async function discoverINaturalistCC0Photos() {
-        const page = randInt(1, 180);
-        const api = `https://api.inaturalist.org/v1/observations?photos=true&photo_license=cc0&quality_grade=research&per_page=20&page=${page}`;
+        const placeId = INAT_PLACE_IDS[randInt(0, INAT_PLACE_IDS.length - 1)];
+        const page = randInt(1, placeId === 0 ? 150 : 25);
+        const placeParam = placeId > 0 ? `&place_id=${placeId}` : '';
+        const api = `https://api.inaturalist.org/v1/observations?photos=true&photo_license=cc0&quality_grade=research${placeParam}&per_page=20&page=${page}`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         const results = data && data.results;
         if (!Array.isArray(results)) return [];
@@ -568,32 +588,271 @@
             break;
           }
         }
-        return out;
+        return takeRandomSubset(out, 3);
       }
 
+      // 1E. Picsum Free Photographic Seeds (true cryptographic random seed)
       const PICSUM_RATIOS = [
         [1280, 854], [854, 1280], [1080, 1080], [1280, 960], [960, 1280]
       ];
 
       async function discoverPicsumSeeds() {
         const out = [];
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 3; i++) {
           const [w, h] = PICSUM_RATIOS[randInt(0, PICSUM_RATIOS.length - 1)];
-          const seed = 'gb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          const seed = 'gb' + randInt(100000, 99999999).toString(36) + Math.random().toString(36).slice(2, 8);
           out.push(`https://picsum.photos/seed/${seed}/${w}/${h}`);
         }
         return out;
       }
 
-      /* --- POOL 2: ART / ARCHIVES / SCIENCE (100% CC0 / PUBLIC DOMAIN) --- */
+      /* =========================================================================
+         POOL 2: EASTERN, ASIAN, ISLAMIC, AFRICAN & GLOBAL ART / ARCHIVES / COSMOS
+         100% CC0 / Public Domain verified on every single object!
+         ========================================================================= */
+
+      // 2A. JAPANESE ART & UKIYO-E / BYOBU / SUMI-E (Strict CC0 & PD across Cleveland Japanese Dept, Met Dept 6, Chicago Arts of Asia & Wikimedia PD-Japan)
+      const JAPANESE_TOPICS = [
+        'ukiyo-e woodblock', 'Hokusai', 'Hiroshige', 'byobu folding screen',
+        'sumi-e ink', 'rinpa screen', ' Edo painting', 'zen calligraphy',
+        'tsuba sword guard', 'kimono textile', 'surimono print', 'karesansui'
+      ];
+
+      async function discoverJapaneseArtCC0() {
+        const branch = randInt(0, 2);
+        if (branch === 0) {
+          // Cleveland Museum of Art — Japanese Art Department (Strict CC0)
+          const skip = randInt(0, 1200);
+          const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent('Japanese Art')}&limit=18&skip=${skip}`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.share_license_status === 'CC0' && item.images && item.images.web && item.images.web.url) {
+                out.push(item.images.web.url);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        } else if (branch === 1) {
+          // Art Institute of Chicago — Japanese Public Domain IIIF works
+          const q = JAPANESE_TOPICS[randInt(0, JAPANESE_TOPICS.length - 1)];
+          const page = randInt(1, 18);
+          const api = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent('Japan ' + q)}&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.image_id && item.is_public_domain === true) {
+                out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        }
+        // Branch 2 / Fallback: Wikimedia Commons PD-Japan / Ukiyo-e
+        const topic = JAPANESE_TOPICS[randInt(0, JAPANESE_TOPICS.length - 1)];
+        const q = `filetype:bitmap (incategory:"PD-Japan" OR incategory:"PD-Art_(PD-old-100)") ${topic}`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 60)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return takeRandomSubset(extractWikimediaThumbs(data), 3);
+      }
+
+      // 2B. CHINESE ART, SHAN SHUI SCROLLS, SONG/MING INK & BRONZES (Cleveland Chinese Dept CC0 + Met Dept 6 CC0 + Wikimedia PD-China)
+      const CHINESE_TOPICS = [
+        'shan shui landscape', 'Song dynasty painting', 'Ming dynasty scroll',
+        'Qing landscape ink', 'Chinese hanging scroll', 'celadon porcelain',
+        'Dunhuang mural', 'jade carving China', 'Chinese calligraphy scroll', 'Chinese bronze vessel'
+      ];
+
+      async function discoverChineseArtCC0() {
+        const branch = randInt(0, 2);
+        if (branch === 0) {
+          // Cleveland Museum of Art — Chinese Art Department (Strict CC0)
+          const skip = randInt(0, 950);
+          const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent('Chinese Art')}&limit=18&skip=${skip}`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.share_license_status === 'CC0' && item.images && item.images.web && item.images.web.url) {
+                out.push(item.images.web.url);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        } else if (branch === 1) {
+          // The Met — Department 6 (Asian Art) Chinese Public Domain works
+          const terms = ['China scroll', 'Song dynasty', 'Ming painting', 'China landscape', 'China bronze'];
+          const term = terms[randInt(0, terms.length - 1)];
+          const searchData = await fetchJsonWithTimeout(
+            `https://collectionapi.metmuseum.org/public/collection/v1/search?departmentId=6&hasImages=true&isPublicDomain=true&q=${encodeURIComponent(term)}`,
+            3500
+          );
+          const ids = searchData && searchData.objectIDs;
+          if (Array.isArray(ids) && ids.length > 0) {
+            const picks = [];
+            for (let i = 0; i < 4; i++) picks.push(ids[randInt(0, ids.length - 1)]);
+            const res = await Promise.allSettled(
+              picks.map((id) => fetchJsonWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, 3000))
+            );
+            const out = [];
+            for (const r of res) {
+              if (r.status === 'fulfilled' && r.value && r.value.isPublicDomain === true) {
+                const u = r.value.primaryImageSmall || r.value.primaryImage;
+                if (u && /^https:\/\//i.test(u)) out.push(u);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        }
+        // Branch 2 / Fallback: Wikimedia Commons PD-China / National Palace Museum PD scrolls on Commons
+        const topic = CHINESE_TOPICS[randInt(0, CHINESE_TOPICS.length - 1)];
+        const q = `filetype:bitmap (incategory:"PD-China" OR incategory:"PD-Art_(PD-old-100)") ${topic}`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 50)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return takeRandomSubset(extractWikimediaThumbs(data), 3);
+      }
+
+      // 2C. INDIAN, HIMALAYAN & SOUTHEAST ASIAN ART (Mughal/Rajput Miniatures, Chola Bronzes, Tibetan Thangkas, Mandala — Strict CC0 / PD)
+      const SOUTH_ASIAN_TOPICS = [
+        'Rajput miniature painting', 'Mughal painting', 'Pahari miniature',
+        'Kangra painting', 'Chola bronze', 'Tibetan thangka mandala',
+        'Gandhara sculpture', 'Indian temple relief', 'ragamala painting', 'Jain manuscript'
+      ];
+
+      async function discoverIndianHimalayanArtCC0() {
+        const branch = randInt(0, 2);
+        if (branch === 0) {
+          // Cleveland Museum of Art — Indian and Southeast Asian Art (Strict CC0)
+          const skip = randInt(0, 650);
+          const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent('Indian and Southeast Asian Art')}&limit=18&skip=${skip}`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.share_license_status === 'CC0' && item.images && item.images.web && item.images.web.url) {
+                out.push(item.images.web.url);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        } else if (branch === 1) {
+          // Art Institute of Chicago — Indian / Himalayan / Southeast Asian PD IIIF
+          const terms = ['India miniature', 'Rajput painting', 'Mughal', 'Tibet mandala', 'Cambodia sculpture'];
+          const q = terms[randInt(0, terms.length - 1)];
+          const page = randInt(1, 10);
+          const api = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(q)}&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.image_id && item.is_public_domain === true) {
+                out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        }
+        // Branch 2 / Fallback: Wikimedia Commons PD-India / Rajput & Mughal miniatures
+        const topic = SOUTH_ASIAN_TOPICS[randInt(0, SOUTH_ASIAN_TOPICS.length - 1)];
+        const q = WIKI_PD_FILTER + topic;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 45)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return takeRandomSubset(extractWikimediaThumbs(data), 3);
+      }
+
+      // 2D. ISLAMIC, PERSIAN, OTTOMAN, AFRICAN & PRE-COLUMBIAN ART (Met Depts 14, 3, 5 + Cleveland Islamic/African CC0 + Freer/Sackler Smithsonian CC0)
+      async function discoverIslamicAfricanAncientArtCC0() {
+        const branch = randInt(0, 2);
+        if (branch === 0) {
+          // The Met — Department 14 (Islamic Art), 5 (Africa, Oceania, Americas), or 3 (Ancient Near Eastern Art)
+          const depts = [
+            { id: 14, terms: ['Persian miniature', 'tilework', 'calligraphy', 'Shahnameh', 'carpet', 'astrolabe'] },
+            { id: 5,  terms: ['mask', 'sculpture', 'textile', 'ceramic', 'gold', 'carving'] },
+            { id: 3,  terms: ['relief', 'seal', 'bronze', 'Mesopotamia', 'Persia'] }
+          ];
+          const pickDept = depts[randInt(0, depts.length - 1)];
+          const term = pickDept.terms[randInt(0, pickDept.terms.length - 1)];
+          const searchData = await fetchJsonWithTimeout(
+            `https://collectionapi.metmuseum.org/public/collection/v1/search?departmentId=${pickDept.id}&hasImages=true&isPublicDomain=true&q=${encodeURIComponent(term)}`,
+            3500
+          );
+          const ids = searchData && searchData.objectIDs;
+          if (Array.isArray(ids) && ids.length > 0) {
+            const picks = [];
+            for (let i = 0; i < 4; i++) picks.push(ids[randInt(0, ids.length - 1)]);
+            const res = await Promise.allSettled(
+              picks.map((id) => fetchJsonWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, 3000))
+            );
+            const out = [];
+            for (const r of res) {
+              if (r.status === 'fulfilled' && r.value && r.value.isPublicDomain === true) {
+                const u = r.value.primaryImageSmall || r.value.primaryImage;
+                if (u && /^https:\/\//i.test(u)) out.push(u);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        } else if (branch === 1) {
+          // Cleveland Museum of Art — Islamic Art or African Art (Strict CC0)
+          const deptName = Math.random() < 0.55 ? 'Islamic Art' : 'African Art';
+          const skip = randInt(0, 220);
+          const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent(deptName)}&limit=18&skip=${skip}`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.share_license_status === 'CC0' && item.images && item.images.web && item.images.web.url) {
+                out.push(item.images.web.url);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        }
+        // Branch 2 / Fallback: Smithsonian National Museum of Asian Art (Freer|Sackler unit_code:FSG) & African Art (NMAfA) Strict CC0
+        const siQueries = ['unit_code:FSG AND Japan', 'unit_code:FSG AND China', 'unit_code:FSG AND Persia', 'unit_code:FSG AND India', 'unit_code:NMAfA'];
+        const sq = siQueries[randInt(0, siQueries.length - 1)];
+        const api = `https://api.si.edu/openaccess/api/v1.0/search?api_key=DEMO_KEY&q=${encodeURIComponent(sq + ' AND online_media_type:"Images"')}&rows=20`;
+        const data = await fetchJsonWithTimeout(api, 3800);
+        const rows = data && data.response && data.response.rows;
+        if (!Array.isArray(rows)) return [];
+        const out = [];
+        for (const row of shuffleArray(rows)) {
+          const desc = row && row.content && row.content.descriptiveNonRepeating;
+          if (!desc || !desc.online_media || !Array.isArray(desc.online_media.media)) continue;
+          const usage = row.content && row.content.freetext && row.content.freetext.objectRights;
+          const isObjCC0 = Array.isArray(usage) && usage.some((u) => /cc0|public domain|no known copyright/i.test(u.content || ''));
+          for (const m of desc.online_media.media) {
+            const mCC0 = (m.usage && /cc0/i.test(m.usage.access || '')) || isObjCC0;
+            if (!mCC0) continue;
+            const candidate = (m.thumbnail || m.content || '').replace(/^http:\/\//i, 'https://');
+            if (candidate && /^https:\/\//i.test(candidate)) {
+              out.push(candidate);
+              break;
+            }
+          }
+        }
+        return takeRandomSubset(out, 3);
+      }
+
+      // 2E. NASA Deep Space & Planetary Textures (Public Domain)
       const NASA_TOPICS = [
-        'nebula', 'apollo', 'saturn', 'cosmos', 'galaxy', 'jupiter',
-        'mars', 'eclipse', 'voyager', 'earth', 'hubble', 'lunar', 'supernova', 'cassini'
+        'nebula', 'saturn rings', 'cosmos', 'galaxy', 'jupiter clouds',
+        'mars dunes', 'solar eclipse', 'earth aurora', 'hubble deep', 'supernova'
       ];
 
       async function discoverNasaLightImages() {
         const q = NASA_TOPICS[randInt(0, NASA_TOPICS.length - 1)];
-        const page = randInt(1, 6);
+        const page = randInt(1, 5);
         const api = `https://images-api.nasa.gov/search?media_type=image&q=${encodeURIComponent(q)}&page=${page}`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         const items = data && data.collection && data.collection.items;
@@ -601,7 +860,6 @@
         const out = [];
         for (const item of shuffleArray(items)) {
           const meta = item && item.data && item.data[0];
-          // Exclude third-party copyrighted astronomy submissions if secondary creator specifies copyright
           if (meta && meta.description && /copyright|\u00a9|all rights reserved/i.test(meta.description)) {
             continue;
           }
@@ -617,134 +875,85 @@
             }
           }
           if (chosen) out.push(chosen);
-          if (out.length >= 18) break;
+          if (out.length >= 10) break;
         }
-        return out;
+        return takeRandomSubset(out, 2);
       }
 
-      const WIKI_ART_ARCHIVE_QUERIES = [
-        'engraving anatomy', 'botanical illustration', 'medieval manuscript',
-        'astronomical diagram', 'woodcut', 'alchemy',
-        'architectural drawing', 'scientific illustration',
-        'ukiyo-e woodblock', 'etching', 'historical map', 'micrograph'
+      // 2F. Global Scientific & Esoteric Archives (Arabic Astronomy, Sanskrit/Tibetan Cosmology, Chinese Herbal/Star Maps, BHL & Wellcome PD)
+      const WIKI_GLOBAL_MANUSCRIPT_QUERIES = [
+        'Arabic astronomical manuscript', 'Persian alchemy astronomy',
+        'Chinese star chart manuscript', 'Sanskrit cosmological diagram',
+        'Tibetan medical painting', 'Japanese botanical woodblock',
+        'Ottoman calligraphy illumination', 'ancient world map manuscript',
+        'botanical illustration', 'micrograph'
       ];
 
-      async function discoverWikimediaArtArchives() {
-        const topic = WIKI_ART_ARCHIVE_QUERIES[randInt(0, WIKI_ART_ARCHIVE_QUERIES.length - 1)];
-        const offset = randInt(0, 120);
+      async function discoverGlobalArchivesAndPlates() {
+        const topic = WIKI_GLOBAL_MANUSCRIPT_QUERIES[randInt(0, WIKI_GLOBAL_MANUSCRIPT_QUERIES.length - 1)];
+        const offset = randInt(0, 45);
         const q = WIKI_PD_FILTER + topic;
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
-        return extractWikimediaThumbs(data);
+        return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // NEW SOURCE 2: Biodiversity Heritage Library & British Library 1M+ Public Domain Book Scans (via Wikimedia Commons PD collections)
-      const WIKI_ARCHIVE_COLLECTIONS = [
-        'Images_from_the_Biodiversity_Heritage_Library',
-        'Mechanical_Curator_collection',
-        'PD-Art_(PD-old-100)',
-        'Wellcome_Collection_images_in_the_public_domain'
-      ];
-
-      async function discoverHeritageBookPlates() {
-        const col = WIKI_ARCHIVE_COLLECTIONS[randInt(0, WIKI_ARCHIVE_COLLECTIONS.length - 1)];
-        const offset = randInt(0, 300);
-        const q = `filetype:bitmap incategory:"${col}"`;
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
-        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
-        return extractWikimediaThumbs(data);
-      }
-
-      // NEW SOURCE 3: Smithsonian Institution Open Access (Strict CC0 1.0 Universal)
-      const SMITHSONIAN_TOPICS = [
-        'astronomy', 'botany', 'manuscript', 'patent model', 'fossil',
-        'engraving', 'map', 'textile', 'mineral', 'scientific instrument'
-      ];
-
-      async function discoverSmithsonianCC0() {
-        const topic = SMITHSONIAN_TOPICS[randInt(0, SMITHSONIAN_TOPICS.length - 1)];
-        // Public demo/open key endpoint with strict online_visual_material + CC0 media check
-        const api = `https://api.si.edu/openaccess/api/v1.0/search?api_key=DEMO_KEY&q=${encodeURIComponent(topic + ' AND online_media_type:"Images"')}&rows=20`;
-        const data = await fetchJsonWithTimeout(api, 3500);
-        const rows = data && data.response && data.response.rows;
-        if (!Array.isArray(rows)) return [];
-        const out = [];
-        for (const row of shuffleArray(rows)) {
-          const desc = row && row.content && row.content.descriptiveNonRepeating;
-          if (!desc || !desc.online_media || !Array.isArray(desc.online_media.media)) continue;
-          // Verify CC0 access flag on object or media item
-          const usage = row.content && row.content.freetext && row.content.freetext.objectRights;
-          const isObjCC0 = Array.isArray(usage) && usage.some((u) => /cc0|public domain|no known copyright/i.test(u.content || ''));
-          for (const m of desc.online_media.media) {
-            const mCC0 = (m.usage && /cc0/i.test(m.usage.access || '')) || isObjCC0;
-            if (!mCC0) continue;
-            const candidate = (m.thumbnail || m.content || '').replace(/^http:\/\//i, 'https://');
-            if (candidate && /^https:\/\//i.test(candidate)) {
-              out.push(candidate);
-              break;
+      // 2G. World Museum Masterworks (Balanced East/South Asia, Islamic, Africa & Europe — Met / Cleveland / Chicago CC0)
+      async function discoverWorldMuseumsMasterworks() {
+        const roll = randInt(0, 2);
+        if (roll === 0) {
+          const skip = randInt(0, 28000);
+          const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&limit=16&skip=${skip}`;
+          const data = await fetchJsonWithTimeout(api, 3500);
+          const list = data && data.data;
+          if (!Array.isArray(list)) return [];
+          const out = [];
+          for (const item of shuffleArray(list)) {
+            if (item && item.share_license_status === 'CC0' && item.images && item.images.web && item.images.web.url) {
+              out.push(item.images.web.url);
             }
           }
-        }
-        return out;
-      }
-
-      async function discoverMetMuseumArt() {
-        const searchTerms = ['painting', 'print', 'drawing', 'sculpture', 'manuscript', 'armor', 'textile'];
-        const term = searchTerms[randInt(0, searchTerms.length - 1)];
-        const searchData = await fetchJsonWithTimeout(
-          `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=${encodeURIComponent(term)}`,
-          3500
-        );
-        const ids = searchData && searchData.objectIDs;
-        if (!Array.isArray(ids) || ids.length === 0) return [];
-        const picks = [];
-        for (let i = 0; i < 5; i++) {
-          picks.push(ids[randInt(0, ids.length - 1)]);
-        }
-        const results = await Promise.allSettled(
-          picks.map((id) => fetchJsonWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, 3000))
-        );
-        const out = [];
-        for (const r of results) {
-          if (r.status === 'fulfilled' && r.value && r.value.isPublicDomain === true) {
-            const imgUrl = r.value.primaryImageSmall || r.value.primaryImage;
-            if (imgUrl && /^https:\/\//i.test(imgUrl)) out.push(imgUrl);
+          return takeRandomSubset(out, 2);
+        } else if (roll === 1) {
+          const page = randInt(1, 600);
+          const api = `https://api.artic.edu/api/v1/artworks/search?q=&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
+          const data = await fetchJsonWithTimeout(api, 3500);
+          const list = data && data.data;
+          const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
+          if (!Array.isArray(list)) return [];
+          const out = [];
+          for (const item of shuffleArray(list)) {
+            if (item && item.image_id && item.is_public_domain === true) {
+              out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
+            }
           }
-        }
-        return out;
-      }
-
-      // Cleveland Museum of Art STRICT CC0 (&cc0=1 + explicit share_license_status === 'CC0')
-      async function discoverClevelandArt() {
-        const skip = randInt(0, 30000);
-        const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&limit=16&skip=${skip}`;
-        const data = await fetchJsonWithTimeout(api, 3500);
-        const list = data && data.data;
-        if (!Array.isArray(list)) return [];
-        const out = [];
-        for (const item of shuffleArray(list)) {
-          if (item && item.share_license_status && item.share_license_status !== 'CC0') continue;
-          const webUrl = item && item.images && item.images.web && item.images.web.url;
-          if (webUrl && /^https:\/\//i.test(webUrl)) out.push(webUrl);
-        }
-        return out;
-      }
-
-      // Art Institute of Chicago STRICT Public Domain (is_public_domain === true)
-      async function discoverChicagoArt() {
-        const page = randInt(1, 700);
-        const api = `https://api.artic.edu/api/v1/artworks/search?q=&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
-        const data = await fetchJsonWithTimeout(api, 3500);
-        const list = data && data.data;
-        const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
-        if (!Array.isArray(list)) return [];
-        const out = [];
-        for (const item of shuffleArray(list)) {
-          if (item && item.image_id && item.is_public_domain === true) {
-            out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
+          return takeRandomSubset(out, 2);
+        } else {
+          // Weighted towards non-Western Met departments (6=Asian, 14=Islamic, 5=Africa/Oceania/Americas, 10=Egyptian, 11=European)
+          const depts = [6, 6, 14, 5, 10, 11];
+          const deptId = depts[randInt(0, depts.length - 1)];
+          const terms = ['landscape', 'scroll', 'painting', 'textile', 'ceramic', 'temple'];
+          const term = terms[randInt(0, terms.length - 1)];
+          const searchData = await fetchJsonWithTimeout(
+            `https://collectionapi.metmuseum.org/public/collection/v1/search?departmentId=${deptId}&hasImages=true&isPublicDomain=true&q=${encodeURIComponent(term)}`,
+            3500
+          );
+          const ids = searchData && searchData.objectIDs;
+          if (!Array.isArray(ids) || ids.length === 0) return [];
+          const picks = [];
+          for (let i = 0; i < 4; i++) picks.push(ids[randInt(0, ids.length - 1)]);
+          const results = await Promise.allSettled(
+            picks.map((id) => fetchJsonWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, 3000))
+          );
+          const out = [];
+          for (const r of results) {
+            if (r.status === 'fulfilled' && r.value && r.value.isPublicDomain === true) {
+              const imgUrl = r.value.primaryImageSmall || r.value.primaryImage;
+              if (imgUrl && /^https:\/\//i.test(imgUrl)) out.push(imgUrl);
+            }
           }
+          return takeRandomSubset(out, 2);
         }
-        return out;
       }
 
       /* --- NON-BLOCKING CORS IMAGE LOADER (ZERO MAIN-THREAD GETIMAGEDATA STALL) --- */
@@ -976,10 +1185,9 @@
          UNIFIED MONOTONIC ENGINE CLOCK + SEQUENTIAL 4-CORNER DIAGONAL GLIDE
          ========================================================================= */
       let engineClockMs = 0;
-      let globalCornerCursor = 0;
-      let globalTransitionStyleCursor = 0;
+      let globalCornerCursor = randInt(0, 3);
+      let globalTransitionStyleCursor = randInt(0, 4);
 
-      // 5 ADSR chemical/optical emergence styles (every incoming frame develops smoothly from 0 -> ghostly color/negative -> true positive!)
       const TRANSITION_STYLES = ['cyanotypeDevelop', 'inverseNegative', 'psychedelicAcid', 'prismaticRgb', 'amberHalide'];
 
       function wrapAnchoredFrame(img, nowMs, panDurationMs) {
@@ -989,21 +1197,23 @@
           img,
           corner,
           bornMs: nowMs,
-          panDurationMs: Math.max(14000, panDurationMs)
+          panDurationMs: Math.max(16000, panDurationMs)
         };
       }
 
+      // True shuffled provider bag (Fisher-Yates without replacement) so EVERY session starts with a completely random culture/archive!
       function createDeck(providers, minHoldMs, maxHoldMs, startStyleIdx) {
         return {
           providers,
+          providerBag: [],
+          lastProviderFn: null,
           urlStash: [],
           queue: [],
           inFlight: 0,
-          providerCursor: 0,
           current: null,
           prev: null,
           morphStartMs: 0,
-          morphDurationMs: 10500,
+          morphDurationMs: 11500,
           morphProgress: 1,
           morphStyle: TRANSITION_STYLES[startStyleIdx % TRANSITION_STYLES.length],
           lastSwitchMs: 0,
@@ -1013,53 +1223,74 @@
         };
       }
 
+      function nextRandomProviderFromDeck(deck) {
+        if (!deck.providerBag || deck.providerBag.length === 0) {
+          deck.providerBag = shuffleArray([...deck.providers]);
+          // Avoid immediate back-to-back repeat across bag boundary
+          if (deck.providerBag.length > 1 && deck.providerBag[0] === deck.lastProviderFn) {
+            const swapIdx = randInt(1, deck.providerBag.length - 1);
+            const tmp = deck.providerBag[0];
+            deck.providerBag[0] = deck.providerBag[swapIdx];
+            deck.providerBag[swapIdx] = tmp;
+          }
+        }
+        const fn = deck.providerBag.shift();
+        deck.lastProviderFn = fn;
+        return fn;
+      }
+
+      // Deck A: World Architecture, Sacred Spaces & Global Expedition Photography (Japan, China, India, Islamic World, Africa, Nature)
       const deckA = createDeck(
         [
-          discoverWikimediaCC0Photos,
-          discoverWikimediaCuratedPhotos,
-          discoverLibraryOfCongressPhotos,
+          discoverWikimediaWorldArchPhotos,
+          discoverWikimediaWorldArchPhotos,
+          discoverLibraryOfCongressWorldPhotos,
           discoverINaturalistCC0Photos,
+          discoverWikimediaCC0Photos,
           discoverPicsumSeeds
-        ],
-        10500,
-        14000,
-        0
-      );
-
-      const deckB = createDeck(
-        [
-          discoverHeritageBookPlates,
-          discoverNasaLightImages,
-          discoverWikimediaArtArchives,
-          discoverMetMuseumArt,
-          discoverClevelandArt,
-          discoverSmithsonianCC0,
-          discoverChicagoArt
         ],
         11500,
         15500,
-        1
+        globalTransitionStyleCursor
+      );
+
+      // Deck B: Non-Western & World Art, Scrolls, Miniatures, Manuscripts & Cosmos (~75% Non-Western: Japan, China, India/Himalaya, Islamic/Africa)
+      const deckB = createDeck(
+        [
+          discoverJapaneseArtCC0,
+          discoverChineseArtCC0,
+          discoverIndianHimalayanArtCC0,
+          discoverIslamicAfricanAncientArtCC0,
+          discoverGlobalArchivesAndPlates,
+          discoverNasaLightImages,
+          discoverWorldMuseumsMasterworks
+        ],
+        12500,
+        16500,
+        globalTransitionStyleCursor + 1
       );
 
       async function pullCandidateUrl(deck) {
         while (deck.urlStash.length > 0) {
-          const candidate = deck.urlStash.shift();
+          // Pop a random element from stash instead of sequential shift
+          const rIdx = randInt(0, deck.urlStash.length - 1);
+          const candidate = deck.urlStash.splice(rIdx, 1)[0];
           if (markUrlSeen(candidate)) return candidate;
         }
 
         const total = deck.providers.length;
         for (let attempt = 0; attempt < total; attempt++) {
-          const idx = (deck.providerCursor + attempt) % total;
-          deck.providerCursor = (idx + 1) % total;
+          const providerFn = nextRandomProviderFromDeck(deck);
           try {
-            const urls = await deck.providers[idx]();
+            const urls = await providerFn();
             if (Array.isArray(urls) && urls.length > 0) {
               for (const u of urls) {
                 if (!seenUrls.has(u)) deck.urlStash.push(u);
               }
               deck.urlStash = shuffleArray(deck.urlStash);
               while (deck.urlStash.length > 0) {
-                const pick = deck.urlStash.shift();
+                const rIdx = randInt(0, deck.urlStash.length - 1);
+                const pick = deck.urlStash.splice(rIdx, 1)[0];
                 if (markUrlSeen(pick)) return pick;
               }
             }
@@ -1078,15 +1309,17 @@
           const drawable = await prepareBorderlessDrawable(img, false);
 
           if (!deck.current) {
-            deck.current = wrapAnchoredFrame(drawable, engineClockMs, deck.nextSwitchDelayMs + 15000);
+            deck.current = wrapAnchoredFrame(drawable, engineClockMs, deck.nextSwitchDelayMs + 16500);
             deck.morphStyle = TRANSITION_STYLES[globalTransitionStyleCursor % TRANSITION_STYLES.length];
             globalTransitionStyleCursor++;
             deck.morphStartMs = engineClockMs;
-            deck.morphDurationMs = 6800; // Smooth ADSR cold-start emergence from pure black (never pops in!)
+            deck.morphDurationMs = 7800; // Ultra-gentle ADSR cold-start emergence from pure black
             deck.morphProgress = 0;
             deck.lastSwitchMs = engineClockMs;
           } else {
-            deck.queue.push(drawable);
+            // Insert at random position in queue for maximum cross-provider entropy
+            const insIdx = randInt(0, deck.queue.length);
+            deck.queue.splice(insIdx, 0, drawable);
           }
         } catch (_) {
         } finally {
@@ -1096,14 +1329,14 @@
 
       function maintainDeckQueue(deck) {
         const needed = QUEUE_TARGET - deck.queue.length + (deck.current ? 0 : 1);
-        const maxWorkers = deck.current === null ? 3 : 1;
+        const maxWorkers = deck.current === null ? 3 : 2;
         while (deck.inFlight < maxWorkers && deck.inFlight < needed) {
           pumpDeckWorker(deck);
         }
       }
 
       function advanceDeckFrame(deck, nowMs) {
-        if (deck.morphProgress < 0.94) return false;
+        if (deck.morphProgress < 0.96) return false;
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
@@ -1112,10 +1345,11 @@
           releaseAnchoredFrame(deck.prev);
           deck.prev = null;
         }
-        const nextImg = deck.queue.shift();
-        const morphDur = randInt(9500, 12500);
-        const nextDelay = morphDur + randInt(2500, 4800);
-        const totalPanSpan = nextDelay + morphDur + 3500;
+        const pickIdx = randInt(0, deck.queue.length - 1);
+        const nextImg = deck.queue.splice(pickIdx, 1)[0];
+        const morphDur = randInt(10500, 14000);
+        const nextDelay = morphDur + randInt(3200, 5800);
+        const totalPanSpan = nextDelay + morphDur + 4000;
 
         deck.prev = deck.current;
         deck.current = wrapAnchoredFrame(nextImg, nowMs, totalPanSpan);
@@ -1181,7 +1415,7 @@
         const ctx = crtOverlay.ctx;
         ctx.clearRect(0, 0, w, h);
 
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.20)';
         const step = w > 1400 ? 3 : 2;
         for (let y = 0; y < h; y += step) {
           ctx.fillRect(0, y, w, 1);
@@ -1189,12 +1423,12 @@
 
         const cx = w * 0.5;
         const cy = h * 0.5;
-        const rInner = Math.min(w, h) * 0.38;
+        const rInner = Math.min(w, h) * 0.40;
         const rOuter = Math.hypot(cx, cy) * 1.04;
         const grad = ctx.createRadialGradient(cx, cy, rInner, cx, cy, rOuter);
         grad.addColorStop(0.0, 'rgba(0, 0, 0, 0)');
-        grad.addColorStop(0.70, 'rgba(0, 0, 0, 0.12)');
-        grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.68)');
+        grad.addColorStop(0.72, 'rgba(0, 0, 0, 0.11)');
+        grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.65)');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, w, h);
       }
@@ -1202,22 +1436,21 @@
       const GRAIN_SIZE = 256;
       const grainPatterns = [];
       const grainTiles = [];
-      for (let t = 0; t < 4; t++) {
+      for (let t = 0; t < 2; t++) {
         const gb = makeBuffer(GRAIN_SIZE, GRAIN_SIZE, false);
         const imgData = gb.ctx.createImageData(GRAIN_SIZE, GRAIN_SIZE);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
-          const n = ((Math.random() + Math.random() + Math.random()) / 3 - 0.5) * 180;
+          const n = ((Math.random() + Math.random() + Math.random()) / 3 - 0.5) * 140;
           const v = Math.max(0, Math.min(255, Math.round(128 + n)));
           d[i] = v;
           d[i + 1] = v;
-          d[i + 2] = Math.max(0, v - 3);
+          d[i + 2] = Math.max(0, v - 2);
           d[i + 3] = 255;
         }
         gb.ctx.putImageData(imgData, 0, 0);
         grainTiles.push(gb.canvas);
       }
-      let grainFrameCursor = 0;
 
       function rebuildGrainPatterns() {
         grainPatterns.length = 0;
@@ -1335,7 +1568,6 @@
         ctx.globalAlpha = prevAlpha;
       }
 
-      // GPU-native multicolor tint helper on procW x procH buffer (zero ctx.filter shader recompilation!)
       function drawTintedLayer(targetCtx, srcCanvas, w, h, alpha, compositeOp, hslColor) {
         const pCtx = prismTmpBuf.ctx;
         pCtx.globalCompositeOperation = 'source-over';
@@ -1382,25 +1614,16 @@
         targetCtx.restore();
       }
 
-      /* =========================================================================
-         4 ORGANIC BORDERLESS TRANSITION STYLES (100% GPU BLEND OPS, ZERO JANK)
-         ========================================================================= */
-      // ADSR Envelope helper:
-      // - totalAttack(t): 0 -> 1 smooth master gain across full emergence so t=0 is ALWAYS 0.000 opacity (zero sudden pop!)
-      // - preGhostEnv(t): smooth Attack-Decay bell peaking around t=0.34 (chemical cyan/negative/acid pre-manifestation)
-      // - trueBodyEnv(t): smooth Sustain-Resolve curve rising softly after pre-ghost to lock into full natural clarity at t=1.0
       function evalAdsrStages(rawT) {
-        const masterAttack = quinticSmooth(Math.min(1, rawT / 0.58));
-        const preWave = Math.sin(Math.pow(rawT, 0.82) * Math.PI);
+        const masterAttack = quinticSmooth(Math.min(1, rawT / 0.62));
+        const preWave = Math.sin(Math.pow(rawT, 0.85) * Math.PI);
         const preGhost = masterAttack * preWave;
-        const trueBody = quinticSmooth(Math.max(0, (rawT - 0.14) / 0.86));
+        const trueBody = quinticSmooth(Math.max(0, (rawT - 0.16) / 0.84));
         return { masterAttack, preGhost, trueBody };
       }
 
       /* =========================================================================
-         5 ADSR DARKROOM / SYNTH EMERGENCE STYLES (ZERO HARD POPS, ZERO JANK)
-         Works both on cold-start (deck.prev === null, emerging from black)
-         and on image-to-image transitions (deck.prev !== null)!
+         5 ADSR DARKROOM / SYNTH EMERGENCE STYLES (CONTINUOUS COLOR, ZERO JUMPS)
          ========================================================================= */
       function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
         const fgCtx = fgTargetBuf.ctx;
@@ -1419,21 +1642,18 @@
             const style = deck.morphStyle || 'cyanotypeDevelop';
             const hasPrev = Boolean(deck.prev);
 
-            // Rasterize incoming 2x frame ONCE into workCurBuf (procW x procH)
             const wCtx = workCurBuf.ctx;
             wCtx.clearRect(0, 0, procW, procH);
             drawAnchoredCoverPan(wCtx, deck.current, procW, procH, 1, nowMs);
 
-            // Outgoing Release stage (smooth analog decay, never drops abruptly)
             if (hasPrev) {
-              const releaseAlpha = Math.pow(1 - quinticSmooth(rawT), 0.66);
+              const releaseAlpha = Math.pow(1 - quinticSmooth(rawT), 0.68);
               if (releaseAlpha > 0.003) {
                 drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, releaseAlpha, nowMs);
               }
             }
 
             if (style === 'cyanotypeDevelop') {
-              // 1. CYANOTYPE ADSR DEVELOP: emerges from darkness as deep electric-cyan silver shadow, then warms into full color
               if (preGhost > 0.006) {
                 const pCtx = prismTmpBuf.ctx;
                 pCtx.globalCompositeOperation = 'source-over';
@@ -1446,7 +1666,7 @@
 
                 fgCtx.save();
                 fgCtx.globalCompositeOperation = 'screen';
-                fgCtx.globalAlpha = preGhost * 0.88;
+                fgCtx.globalAlpha = preGhost * 0.86;
                 fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
                 fgCtx.restore();
               }
@@ -1456,17 +1676,15 @@
                 fgCtx.globalAlpha = 1;
               }
             } else if (style === 'inverseNegative') {
-              // 2. INVERSE NEGATIVE ADSR DEVELOP: manifests first as ghostly inverted negative / phase cancellation, then flips into positive
               if (preGhost > 0.006) {
                 if (hasPrev) {
-                  drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.80, 'difference', 'hsl(192, 92%, 58%)');
+                  drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.78, 'difference', 'hsl(192, 90%, 58%)');
                   fgCtx.save();
                   fgCtx.globalCompositeOperation = 'exclusion';
-                  fgCtx.globalAlpha = preGhost * 0.45;
+                  fgCtx.globalAlpha = preGhost * 0.44;
                   fgCtx.drawImage(workCurBuf.canvas, 0, 0);
                   fgCtx.restore();
                 } else {
-                  // Cold start from black: create true optical negative against deep cyan-indigo base
                   const pCtx = prismTmpBuf.ctx;
                   pCtx.globalCompositeOperation = 'source-over';
                   pCtx.fillStyle = '#18a8c8';
@@ -1476,7 +1694,7 @@
 
                   fgCtx.save();
                   fgCtx.globalCompositeOperation = 'screen';
-                  fgCtx.globalAlpha = preGhost * 0.82;
+                  fgCtx.globalAlpha = preGhost * 0.80;
                   fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
                   fgCtx.restore();
                 }
@@ -1487,14 +1705,14 @@
                 fgCtx.globalAlpha = 1;
               }
             } else if (style === 'psychedelicAcid') {
-              // 3. MULTICOLOR ACID ADSR DEVELOP: sweeps smoothly through dual-hue phosphorescent spectrum
               if (preGhost > 0.006) {
-                const hue1 = (rawT * 240 + 175) % 360;
-                const hue2 = (hue1 + 135) % 360;
+                // Slow gentle 110-deg color glide across 12s morph (no rapid rainbow strobe!)
+                const hue1 = (rawT * 110 + 180) % 360;
+                const hue2 = (hue1 + 125) % 360;
                 if (hasPrev) {
-                  drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, preGhost * 0.48, 'source-over', `hsl(${hue1.toFixed(1)}, 92%, 55%)`);
+                  drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, preGhost * 0.45, 'source-over', `hsl(${hue1.toFixed(1)}, 88%, 55%)`);
                 }
-                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.82, 'screen', `hsl(${hue2.toFixed(1)}, 96%, 58%)`);
+                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.78, 'screen', `hsl(${hue2.toFixed(1)}, 92%, 58%)`);
               }
               if (trueBody > 0.003) {
                 fgCtx.globalAlpha = trueBody;
@@ -1502,7 +1720,6 @@
                 fgCtx.globalAlpha = 1;
               }
             } else if (style === 'prismaticRgb') {
-              // 4. PRISMATIC RGB DISPERSION ADSR: staggered cyan & ruby time-waves coalesce into sharp image
               if (preGhost > 0.006) {
                 drawPrismaticWave(fgCtx, deck.current, procW, procH, preGhost, nowMs);
               }
@@ -1512,20 +1729,21 @@
                 fgCtx.globalAlpha = 1;
               }
             } else {
-              // 5. AMBER-VIOLET HALIDE DEVELOP: darkroom warm halide glow developing into full spectrum
+              // 5. AMBER-VIOLET HALIDE DEVELOP: continuous smooth HSL glide from violet (292°) -> warm amber (36°) with ZERO hard switch!
               if (preGhost > 0.006) {
+                const halideHue = (292 + quinticSmooth(rawT) * 104) % 360;
                 const pCtx = prismTmpBuf.ctx;
                 pCtx.globalCompositeOperation = 'source-over';
                 pCtx.fillStyle = '#000000';
                 pCtx.fillRect(0, 0, procW, procH);
                 pCtx.drawImage(workCurBuf.canvas, 0, 0);
                 pCtx.globalCompositeOperation = 'multiply';
-                pCtx.fillStyle = rawT < 0.45 ? '#d948ff' : '#ff9d2e';
+                pCtx.fillStyle = `hsl(${halideHue.toFixed(1)}, 92%, 58%)`;
                 pCtx.fillRect(0, 0, procW, procH);
 
                 fgCtx.save();
                 fgCtx.globalCompositeOperation = 'screen';
-                fgCtx.globalAlpha = preGhost * 0.84;
+                fgCtx.globalAlpha = preGhost * 0.82;
                 fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
                 fgCtx.restore();
               }
@@ -1536,14 +1754,13 @@
               }
             }
 
-            // Echo-tail buffer also follows smooth ADSR attack (never injects a hard frame into the delay ring!)
             if (hasPrev) {
               const tailPersistence = Math.pow(1 - rawT, 0.44);
               drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
             }
             tailCtx.save();
             tailCtx.globalCompositeOperation = 'screen';
-            tailCtx.globalAlpha = masterAttack * (0.35 * preGhost + 0.65 * trueBody) * 0.88;
+            tailCtx.globalAlpha = masterAttack * (0.35 * preGhost + 0.65 * trueBody) * 0.86;
             tailCtx.drawImage(workCurBuf.canvas, 0, 0);
             tailCtx.restore();
             return;
@@ -1561,7 +1778,7 @@
       }
 
       /* =========================================================================
-         GPU-PURE BORDERLESS MASTER MIXER (ZERO DYNAMIC FILTER RECOMPILATIONS)
+         GPU-PURE BORDERLESS MASTER MIXER (ULTRA-SLOW AMBIENT COLOR BREATHING)
          ========================================================================= */
       const SHOWCASE_MODES = [
         'psychedelicBloom',
@@ -1572,41 +1789,35 @@
       ];
 
       const MODE_DELAY_WEIGHT = {
-        psychedelicBloom: 0.92,
+        psychedelicBloom: 0.90,
         pureDissolve: 0.22,
-        prismaticAura: 0.84,
-        solarizedPhase: 0.52
+        prismaticAura: 0.82,
+        solarizedPhase: 0.50
       };
 
-      let currentModeIdx = 0;
-      let prevModeIdx = 0;
+      let currentModeIdx = randInt(0, SHOWCASE_MODES.length - 1);
+      let prevModeIdx = currentModeIdx;
       let modeTransitionStartMs = 0;
-      const MODE_TRANSITION_MS = 10500;
-      let nextModeSwitchMs = randInt(19000, 26000);
+      const MODE_TRANSITION_MS = 12500;
+      let nextModeSwitchMs = randInt(23000, 31000);
       let smoothedSubPunch = 0;
 
       /* =========================================================================
-         PERIODIC ~40s VIDEO FEEDBACK SWELL ENGINE (4 DISTINCT COLOR CHARACTERS)
-         Triggers every ~36-45 seconds, smooth 13-16s ADSR wave (Attack -> Sustain -> Release),
-         boosting feedback up to ~97% and coloring the delay tail differently each time:
-           0: 'cyanPhosphor'   -> Electric Cyan / Turqoise analog tape echo
-           1: 'invertedSolar'  -> Phase-inverted negative / exclusion feedback bloom
-           2: 'violetAcid'     -> Deep Violet-Magenta psychedelicdub swell
-           3: 'emeraldGold'    -> Warm Emerald-Amber phosphor trail
+         PERIODIC ~40s VIDEO FEEDBACK SWELL ENGINE (FIXED SMOOTH CHRONO TAPS!)
          ========================================================================= */
       const SWELL_FLAVORS = [
-        { name: 'cyanPhosphor',  r: '#005577', g: '#00eeff', b: '#22ffff', tint: 'hsl(187, 96%, 54%)', invert: false },
-        { name: 'invertedSolar', r: '#ff2277', g: '#11ddff', b: '#9933ff', tint: 'hsl(205, 92%, 58%)', invert: true  },
-        { name: 'violetAcid',    r: '#cc11ff', g: '#2255ff', b: '#ff33aa', tint: 'hsl(288, 94%, 58%)', invert: false },
-        { name: 'emeraldGold',   r: '#ffaa11', g: '#00ffaa', b: '#118866', tint: 'hsl(158, 92%, 52%)', invert: false }
+        { name: 'cyanPhosphor',  r: '#005577', g: '#00eeff', b: '#22ffff', tint: 'hsl(187, 94%, 54%)', invert: false },
+        { name: 'invertedSolar', r: '#ff2277', g: '#11ddff', b: '#9933ff', tint: 'hsl(205, 90%, 58%)', invert: true  },
+        { name: 'violetAcid',    r: '#cc11ff', g: '#2255ff', b: '#ff33aa', tint: 'hsl(288, 92%, 58%)', invert: false },
+        { name: 'emeraldGold',   r: '#ffaa11', g: '#00ffaa', b: '#118866', tint: 'hsl(158, 90%, 52%)', invert: false }
       ];
 
       const feedbackSwell = {
         active: false,
         startMs: 0,
-        durationMs: 14500,
-        nextTriggerMs: 24000, // First swell arrives ~24s in, then every ~37-44s!
-        flavorIdx: 0,
+        durationMs: 15500,
+        nextTriggerMs: 25000,
+        flavorIdx: randInt(0, SWELL_FLAVORS.length - 1),
         env: 0
       };
 
@@ -1615,7 +1826,7 @@
           if (tNow >= feedbackSwell.nextTriggerMs) {
             feedbackSwell.active = true;
             feedbackSwell.startMs = tNow;
-            feedbackSwell.durationMs = randInt(13000, 16500);
+            feedbackSwell.durationMs = randInt(14000, 17500);
             feedbackSwell.env = 0;
           } else {
             feedbackSwell.env = 0;
@@ -1628,16 +1839,14 @@
           feedbackSwell.active = false;
           feedbackSwell.env = 0;
           feedbackSwell.flavorIdx = (feedbackSwell.flavorIdx + 1) % SWELL_FLAVORS.length;
-          // Next feedback swell ~37-44 seconds from start/cycle (~40s cadence)
           feedbackSwell.nextTriggerMs = tNow + randInt(25000, 32000);
           return;
         }
 
-        // Smooth asymmetric ADSR swell curve: 32% silky Attack -> rich floating peak -> 68% long liquid Release
-        if (p < 0.32) {
-          feedbackSwell.env = quinticSmooth(p / 0.32);
+        if (p < 0.36) {
+          feedbackSwell.env = quinticSmooth(p / 0.36);
         } else {
-          feedbackSwell.env = quinticSmooth(1 - (p - 0.32) / 0.68);
+          feedbackSwell.env = quinticSmooth(1 - (p - 0.36) / 0.64);
         }
       }
 
@@ -1672,8 +1881,9 @@
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
         } else if (modeName === 'psychedelicBloom') {
-          const hue1 = ((elapsedSec * 24) % 360 + 360) % 360;
-          const hue2 = (hue1 + 150) % 360;
+          // Ultra-slow color rotation (~75s per full cycle instead of 15s!)
+          const hue1 = ((elapsedSec * 4.8) % 360 + 360) % 360;
+          const hue2 = (hue1 + 145) % 360;
           if (1 - sCurve > 0.004) {
             outFgCtx.globalAlpha = 1 - sCurve;
             outFgCtx.drawImage(cA, 0, 0);
@@ -1683,7 +1893,7 @@
             outFgCtx.drawImage(cB, 0, 0);
           }
           if (bell > 0.01) {
-            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.54, 'screen', `hsl(${hue1.toFixed(1)}, 95%, 56%)`);
+            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.52, 'screen', `hsl(${hue1.toFixed(1)}, 92%, 56%)`);
           }
           outFgCtx.globalAlpha = 1;
 
@@ -1693,13 +1903,13 @@
           outSeedCtx.globalAlpha = 0.85 * sCurve + 0.25;
           outSeedCtx.drawImage(tA, 0, 0);
           outSeedCtx.globalCompositeOperation = 'color';
-          outSeedCtx.globalAlpha = 0.45;
-          outSeedCtx.fillStyle = `hsl(${hue2.toFixed(1)}, 90%, 55%)`;
+          outSeedCtx.globalAlpha = 0.42;
+          outSeedCtx.fillStyle = `hsl(${hue2.toFixed(1)}, 88%, 55%)`;
           outSeedCtx.fillRect(0, 0, procW, procH);
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
         } else if (modeName === 'prismaticAura') {
-          const hueA = ((elapsedSec * 19) % 360 + 360) % 360;
+          const hueA = ((elapsedSec * 3.9) % 360 + 360) % 360;
           if (1 - sCurve > 0.004) {
             outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.75);
             outFgCtx.drawImage(cA, 0, 0);
@@ -1709,7 +1919,7 @@
             outFgCtx.drawImage(cB, 0, 0);
           }
           if (bell > 0.01) {
-            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.36, 'color-dodge', `hsl(${hueA.toFixed(1)}, 92%, 58%)`);
+            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.34, 'color-dodge', `hsl(${hueA.toFixed(1)}, 90%, 58%)`);
           }
           outFgCtx.globalAlpha = 1;
 
@@ -1731,11 +1941,11 @@
           }
           if (bell > 0.01) {
             const challenger = mix < 0.5 ? cB : cA;
-            const solHue = ((elapsedSec * 22 + 120) % 360 + 360) % 360;
-            drawTintedLayer(outFgCtx, challenger, procW, procH, bell * 0.72, 'difference', `hsl(${solHue.toFixed(1)}, 88%, 55%)`);
+            const solHue = ((elapsedSec * 4.2 + 120) % 360 + 360) % 360;
+            drawTintedLayer(outFgCtx, challenger, procW, procH, bell * 0.70, 'difference', `hsl(${solHue.toFixed(1)}, 86%, 55%)`);
             outFgCtx.save();
             outFgCtx.globalCompositeOperation = 'exclusion';
-            outFgCtx.globalAlpha = bell * 0.38;
+            outFgCtx.globalAlpha = bell * 0.36;
             outFgCtx.drawImage(challenger, 0, 0);
             outFgCtx.restore();
           }
@@ -1752,9 +1962,9 @@
       }
 
       /* =========================================================================
-         BORDERLESS EXPANDING CHRONO-RGB RING BUFFER (WITH ~40s COLORED SWELLS)
+         BORDERLESS EXPANDING CHRONO-RGB RING BUFFER (NO INTEGER TAP JUMPS!)
          ========================================================================= */
-      const STATIC_FEEDBACK_FILTER = `hue-rotate(${PARAMS.acidHue}deg) saturate(120%)`;
+      const STATIC_FEEDBACK_FILTER = `hue-rotate(${PARAMS.acidHue}deg) saturate(118%)`;
 
       function computeChronoTaps(delayFrames, chronoSpread) {
         const maxTap = Math.min(RING_SIZE - 1, Math.max(1, Math.round(delayFrames)));
@@ -1769,24 +1979,24 @@
       function stepRingBuffer(delayWaveWeight, timeScale) {
         const swellEnv = feedbackSwell.env;
         const flavor = SWELL_FLAVORS[feedbackSwell.flavorIdx];
-        const dynChrono = PARAMS.chronoRGB + swellEnv * 5;
-        const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, dynChrono);
+        // FIXED constant PARAMS.chronoRGB (removed `+ swellEnv * 5` so tap indices NEVER jump discretely by integer frames!)
+        const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, PARAMS.chronoRGB);
         const idxR = (ringWriteIdx - tapR + RING_SIZE) % RING_SIZE;
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
         const idxB = (ringWriteIdx - tapB + RING_SIZE) % RING_SIZE;
 
+        // Always draw base RGB, then smoothly crossfade swell palette on top from alpha 0.000 -> 1.000 (zero threshold pop!)
         chRBuf.ctx.globalCompositeOperation = 'source-over';
         chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
         chRBuf.ctx.globalCompositeOperation = 'multiply';
-        chRBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.r : '#ff0000';
+        chRBuf.ctx.fillStyle = '#ff0000';
         chRBuf.ctx.fillRect(0, 0, procW, procH);
-        if (swellEnv > 0.02 && swellEnv < 0.99) {
-          // Smooth blend between standard RGB and swell palette (zero color jump!)
+        if (swellEnv > 0.002) {
           chRBuf.ctx.globalCompositeOperation = 'source-over';
-          chRBuf.ctx.globalAlpha = 1 - swellEnv;
+          chRBuf.ctx.globalAlpha = swellEnv;
           chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
           chRBuf.ctx.globalCompositeOperation = 'multiply';
-          chRBuf.ctx.fillStyle = '#ff0000';
+          chRBuf.ctx.fillStyle = flavor.r;
           chRBuf.ctx.fillRect(0, 0, procW, procH);
           chRBuf.ctx.globalAlpha = 1;
         }
@@ -1794,14 +2004,14 @@
         chGBuf.ctx.globalCompositeOperation = 'source-over';
         chGBuf.ctx.drawImage(ringBuffer[idxG].canvas, 0, 0);
         chGBuf.ctx.globalCompositeOperation = 'multiply';
-        chGBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.g : '#00ff00';
+        chGBuf.ctx.fillStyle = '#00ff00';
         chGBuf.ctx.fillRect(0, 0, procW, procH);
-        if (swellEnv > 0.02 && swellEnv < 0.99) {
+        if (swellEnv > 0.002) {
           chGBuf.ctx.globalCompositeOperation = 'source-over';
-          chGBuf.ctx.globalAlpha = 1 - swellEnv;
+          chGBuf.ctx.globalAlpha = swellEnv;
           chGBuf.ctx.drawImage(ringBuffer[idxG].canvas, 0, 0);
           chGBuf.ctx.globalCompositeOperation = 'multiply';
-          chGBuf.ctx.fillStyle = '#00ff00';
+          chGBuf.ctx.fillStyle = flavor.g;
           chGBuf.ctx.fillRect(0, 0, procW, procH);
           chGBuf.ctx.globalAlpha = 1;
         }
@@ -1809,14 +2019,14 @@
         chBBuf.ctx.globalCompositeOperation = 'source-over';
         chBBuf.ctx.drawImage(ringBuffer[idxB].canvas, 0, 0);
         chBBuf.ctx.globalCompositeOperation = 'multiply';
-        chBBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.b : '#0000ff';
+        chBBuf.ctx.fillStyle = '#0000ff';
         chBBuf.ctx.fillRect(0, 0, procW, procH);
-        if (swellEnv > 0.02 && swellEnv < 0.99) {
+        if (swellEnv > 0.002) {
           chBBuf.ctx.globalCompositeOperation = 'source-over';
-          chBBuf.ctx.globalAlpha = 1 - swellEnv;
+          chBBuf.ctx.globalAlpha = swellEnv;
           chBBuf.ctx.drawImage(ringBuffer[idxB].canvas, 0, 0);
           chBBuf.ctx.globalCompositeOperation = 'multiply';
-          chBBuf.ctx.fillStyle = '#0000ff';
+          chBBuf.ctx.fillStyle = flavor.b;
           chBBuf.ctx.fillRect(0, 0, procW, procH);
           chBBuf.ctx.globalAlpha = 1;
         }
@@ -1829,16 +2039,15 @@
         chronoBuf.ctx.drawImage(chGBuf.canvas, 0, 0);
         chronoBuf.ctx.drawImage(chBBuf.canvas, 0, 0);
 
-        // During feedback swells, imbue the feedback tail with its distinct signature color or solarized inversion
-        if (swellEnv > 0.015) {
+        if (swellEnv > 0.002) {
           if (flavor.invert) {
             chronoBuf.ctx.globalCompositeOperation = 'exclusion';
-            chronoBuf.ctx.globalAlpha = swellEnv * 0.34;
+            chronoBuf.ctx.globalAlpha = swellEnv * 0.32;
             chronoBuf.ctx.fillStyle = '#24b8d8';
             chronoBuf.ctx.fillRect(0, 0, procW, procH);
           }
           chronoBuf.ctx.globalCompositeOperation = 'color';
-          chronoBuf.ctx.globalAlpha = swellEnv * 0.58;
+          chronoBuf.ctx.globalAlpha = swellEnv * 0.56;
           chronoBuf.ctx.fillStyle = flavor.tint;
           chronoBuf.ctx.fillRect(0, 0, procW, procH);
           chronoBuf.ctx.globalAlpha = 1;
@@ -1850,17 +2059,16 @@
         fCtx.fillStyle = '#000000';
         fCtx.fillRect(0, 0, procW, procH);
 
-        // Swell gently widens spin & outward expansion while boosting feedback depth up to ~0.968
-        const dynSpin = PARAMS.spin + swellEnv * 0.22;
+        const dynSpin = PARAMS.spin + swellEnv * 0.14;
         const spinRad = ((dynSpin * timeScale) * Math.PI) / 180;
         const aspectMax = Math.max(procW / procH, procH / procW);
         const minCoverForSpin = Math.cos(Math.abs(spinRad)) + Math.sin(Math.abs(spinRad)) * aspectMax + 0.016;
-        const swellZoomBoost = swellEnv * 0.022;
-        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + swellZoomBoost + smoothedSubPunch * PARAMS.subZoomPunch * 0.055) * timeScale;
-        const zoomScale = Math.max(minCoverForSpin, Math.min(1.28, rawZoom));
+        const swellZoomBoost = swellEnv * 0.016;
+        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + swellZoomBoost + smoothedSubPunch * PARAMS.subZoomPunch * 0.032) * timeScale;
+        const zoomScale = Math.max(minCoverForSpin, Math.min(1.25, rawZoom));
 
         const baseFb = Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
-        const targetSwellFb = Math.pow(0.968, timeScale);
+        const targetSwellFb = Math.pow(0.966, timeScale);
         const dynFeedback = baseFb + (targetSwellFb - baseFb) * swellEnv;
 
         fCtx.save();
@@ -1881,8 +2089,7 @@
         fCtx.globalAlpha = 1;
 
         if (PARAMS.lumaGate > 0.005) {
-          // Relax lumaGate slightly during swell peak so long lush dub trails hang in the air without clipping
-          const effectiveGate = PARAMS.lumaGate * (1 - swellEnv * 0.38);
+          const effectiveGate = PARAMS.lumaGate * (1 - swellEnv * 0.36);
           const burnVal = Math.max(18, Math.round(255 * (1 - effectiveGate * 0.36 * timeScale)));
           fCtx.globalCompositeOperation = 'color-burn';
           fCtx.fillStyle = `rgb(${burnVal},${burnVal},${burnVal})`;
@@ -1894,7 +2101,7 @@
         writeSlot.ctx.globalCompositeOperation = 'source-over';
         writeSlot.ctx.drawImage(feedbackStepBuf.canvas, 0, 0);
         writeSlot.ctx.globalCompositeOperation = 'screen';
-        writeSlot.ctx.globalAlpha = Math.min(0.88, 0.28 + 0.46 * delayWaveWeight + swellEnv * 0.18);
+        writeSlot.ctx.globalAlpha = Math.min(0.86, 0.28 + 0.45 * delayWaveWeight + swellEnv * 0.16);
         writeSlot.ctx.drawImage(seedBuf.canvas, 0, 0);
         writeSlot.ctx.globalAlpha = 1;
         writeSlot.ctx.globalCompositeOperation = 'source-over';
@@ -1903,14 +2110,12 @@
       }
 
       /* =========================================================================
-         MAIN AUTOPILOT & ZERO-JITTER VSYNC RENDER LOOP
+         MAIN AUTOPILOT & ULTRA-CALM MEDITATIVE VSYNC LOOP (ZERO FAST LFOs!)
          ========================================================================= */
       let lastRafTimestamp = null;
       let smoothDtMs = 16.667;
-      let lastBassSwitchDeck = 'B';
       let smoothedAudioDrive = 0;
 
-      // Constant fixed overscan padding for RGB Split — NEVER changes size between frames!
       const FIXED_RGB_PAD = 18;
 
       function renderFrame(nowMs) {
@@ -1923,7 +2128,7 @@
         lastRafTimestamp = nowMs;
 
         const validDt = (rawDt > 0.5 && rawDt < 120) ? rawDt : smoothDtMs;
-        smoothDtMs += (validDt - smoothDtMs) * 0.08;
+        smoothDtMs += (validDt - smoothDtMs) * 0.06;
         engineClockMs += validDt;
         const tNow = engineClockMs;
 
@@ -1932,16 +2137,16 @@
         updateAudioAnalysis(nowMs);
         updateFeedbackSwell(tNow);
 
-        const targetPunch = audioState.subPunch;
-        smoothedSubPunch += (targetPunch - smoothedSubPunch) * (targetPunch > smoothedSubPunch ? 0.08 : 0.04);
+        // Ultra-soft viscous audio envelopes (zero jumps or beat-snaps!)
+        smoothedSubPunch += (audioState.subPunch - smoothedSubPunch) * 0.035;
 
         const rawAudioReactive = (
           audioState.sub * 0.35 +
-          audioState.low * 0.20 +
+          audioState.low * 0.25 +
           audioState.mid * 0.25 +
-          audioState.high * 0.20
+          audioState.high * 0.15
         ) * PARAMS.audioGlitchAtten;
-        smoothedAudioDrive += (rawAudioReactive - smoothedAudioDrive) * 0.07;
+        smoothedAudioDrive += (rawAudioReactive - smoothedAudioDrive) * 0.035;
 
         const hasA = deckA.current !== null;
         const hasB = deckB.current !== null;
@@ -1952,6 +2157,7 @@
           return;
         }
 
+        // Pure unhurried timer-driven transitions (removed sudden kickTrigger cuts!)
         if (hasA && tNow - deckA.lastSwitchMs >= deckA.nextSwitchDelayMs) {
           advanceDeckFrame(deckA, tNow);
         }
@@ -1959,30 +2165,19 @@
           advanceDeckFrame(deckB, tNow);
         }
 
-        if (audioState.kickTrigger) {
-          if (lastBassSwitchDeck === 'B' && hasA && tNow - deckA.lastSwitchMs > 9500) {
-            if (advanceDeckFrame(deckA, tNow)) {
-              lastBassSwitchDeck = 'A';
-            }
-          } else if (hasB && tNow - deckB.lastSwitchMs > 9500) {
-            if (advanceDeckFrame(deckB, tNow)) {
-              lastBassSwitchDeck = 'B';
-            }
-          }
-        }
-
         if (hasA && hasB && tNow >= nextModeSwitchMs) {
           prevModeIdx = currentModeIdx;
           currentModeIdx = (currentModeIdx + 1) % SHOWCASE_MODES.length;
           modeTransitionStartMs = tNow;
-          nextModeSwitchMs = tNow + randInt(19000, 26000);
+          nextModeSwitchMs = tNow + randInt(23000, 31000);
         }
 
         renderDeckSynthesis(deckA, deckABuf, deckATailBuf, tNow);
         renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, tNow);
 
+        // Ultra-slow meditative crossfader (~58s full cycle)
         const elapsedSec = tNow * 0.001;
-        let crossfader = 0.5 + 0.42 * Math.sin(elapsedSec * (TAU / 34.0) - Math.PI * 0.35);
+        let crossfader = 0.5 + 0.42 * Math.sin(elapsedSec * (TAU / 58.0) - Math.PI * 0.35);
         if (hasA && !hasB) crossfader = 0;
         else if (!hasA && hasB) crossfader = 1;
 
@@ -2019,7 +2214,6 @@
           }
         }
 
-        // Periodic ~40s feedback swell lifts delay presence smoothly up to 1.0 even during calm dissolve phases
         const swellEnv = feedbackSwell.env;
         const activeDelayWeight = baseDelayWeight + (1.0 - baseDelayWeight) * swellEnv;
 
@@ -2035,9 +2229,8 @@
         cCtx.drawImage(feedbackStepBuf.canvas, 0, 0);
         cCtx.globalAlpha = 1;
 
-        // During ~40s feedback swells, dry foreground gently ducks so lush colored feedback waves wash across the canvas
         const baseFg = PARAMS.foregroundClarity + (0.90 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
-        const dynForeground = baseFg * (1 - swellEnv * 0.34);
+        const dynForeground = baseFg * (1 - swellEnv * 0.32);
         if (dynForeground > 0.005) {
           cCtx.globalAlpha = dynForeground;
           cCtx.drawImage(fgBuf.canvas, 0, 0);
@@ -2045,42 +2238,42 @@
         }
 
         /* =====================================================================
-           CONSTANT-SCALE POST-PROCESSING (ZERO INTEGER SCALE SNAPPING!)
+           ULTRA-SLOW TIDAL LFOs (67s, 97s, 131s) — ZERO WOBBLE, ZERO FLICKER!
            ===================================================================== */
-        const lfo19 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 19.0));
-        const lfo29 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 29.0) + 1.4);
-        const lfo41 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 41.0) + 2.9);
+        const lfo67 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 67.0));
+        const lfo97 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 97.0) + 1.4);
+        const lfo131 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 131.0) + 2.9);
 
-        const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive + swellEnv * 0.14);
+        const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive + swellEnv * 0.12);
 
-        // 1. Liquid Analog Motion Trail / Smear
-        const smearEnv = modDrive * (0.28 + 0.72 * Math.pow(lfo29, 1.4));
-        if (smearEnv > 0.01) {
+        // 1. Liquid Analog Motion Trail / Smear (~78s & ~105s tidal periods — zero rapid sway!)
+        const smearEnv = modDrive * (0.30 + 0.70 * lfo97);
+        if (smearEnv > 0.005) {
           const sCtx = smearBuf.ctx;
-          const driftX = Math.sin(elapsedSec * 0.45) * (1.2 + smearEnv * 4.5);
-          const driftY = Math.cos(elapsedSec * 0.36) * (0.9 + smearEnv * 3.0);
+          const driftX = Math.sin(elapsedSec * (TAU / 78.0)) * (0.8 + smearEnv * 2.4);
+          const driftY = Math.cos(elapsedSec * (TAU / 105.0)) * (0.6 + smearEnv * 1.8);
           const overscan = 1.055;
           const sw = procW * overscan;
           const sh = procH * overscan;
 
           sCtx.save();
-          sCtx.globalAlpha = 0.82;
-          sCtx.drawImage(smearBuf.canvas, (procW - sw) * 0.5 + driftX * 0.30, (procH - sh) * 0.5 + driftY * 0.30, sw, sh);
-          sCtx.globalAlpha = 0.28;
+          sCtx.globalAlpha = 0.84;
+          sCtx.drawImage(smearBuf.canvas, (procW - sw) * 0.5 + driftX * 0.25, (procH - sh) * 0.5 + driftY * 0.25, sw, sh);
+          sCtx.globalAlpha = 0.26;
           sCtx.drawImage(compBuf.canvas, 0, 0);
           sCtx.restore();
 
           cCtx.save();
           cCtx.globalCompositeOperation = 'screen';
-          cCtx.globalAlpha = Math.min(0.36, smearEnv * 0.65 + swellEnv * 0.10);
+          cCtx.globalAlpha = Math.min(0.34, smearEnv * 0.58 + swellEnv * 0.09);
           cCtx.drawImage(smearBuf.canvas, 0, 0);
           cCtx.restore();
         }
 
-        // 2. Constant-Overscan Chromatic RGB Split (FIXED_RGB_PAD never snaps!)
-        const rgbShift = (0.6 + lfo19 * 2.8) * (0.40 + modDrive * 2.2);
-        const sx = rgbShift * Math.cos(elapsedSec * 0.30);
-        const sy = rgbShift * 0.45 * Math.sin(elapsedSec * 0.25);
+        // 2. Imperceptibly Slow Optical Prism RGB Dispersion (~83s & ~109s cycle — zero camera shake!)
+        const rgbShift = (0.45 + lfo67 * 1.65) * (0.38 + modDrive * 1.35);
+        const sx = rgbShift * Math.cos(elapsedSec * (TAU / 83.0));
+        const sy = rgbShift * 0.45 * Math.sin(elapsedSec * (TAU / 109.0));
         const ow = procW + FIXED_RGB_PAD * 2;
         const oh = procH + FIXED_RGB_PAD * 2;
         const pCtx = postBuf.ctx;
@@ -2115,27 +2308,25 @@
         mainCtx.globalCompositeOperation = 'source-over';
         mainCtx.drawImage(postBuf.canvas, 0, 0, viewW, viewH);
 
-        // 3. 35mm Analog Film Grain (cached CanvasPatterns)
+        // 3. Soft Drifting Analog Film Texture (smooth continuous sub-pixel glide instead of 60Hz random white-noise strobe!)
         if (grainPatterns.length > 0) {
-          const grainAlpha = 0.055 + lfo41 * 0.065 + modDrive * 0.07;
-          grainFrameCursor = (grainFrameCursor + 1) % grainPatterns.length;
-          const pat = grainPatterns[grainFrameCursor];
-          const ox = randInt(0, GRAIN_SIZE - 1);
-          const oy = randInt(0, GRAIN_SIZE - 1);
+          const grainAlpha = 0.038 + lfo131 * 0.032 + modDrive * 0.035;
+          const gDriftX = ((elapsedSec * 7.5) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+          const gDriftY = ((elapsedSec * 4.8) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
           mainCtx.save();
           mainCtx.globalCompositeOperation = 'overlay';
-          mainCtx.globalAlpha = Math.min(0.20, grainAlpha);
-          mainCtx.translate(-ox, -oy);
-          mainCtx.fillStyle = pat;
-          mainCtx.fillRect(0, 0, viewW + ox, viewH + oy);
+          mainCtx.globalAlpha = Math.min(0.11, grainAlpha);
+          mainCtx.translate(-gDriftX, -gDriftY);
+          mainCtx.fillStyle = grainPatterns[0];
+          mainCtx.fillRect(0, 0, viewW + GRAIN_SIZE, viewH + GRAIN_SIZE);
           mainCtx.restore();
         }
 
         // 4. CRT TV Raster
-        const crtAlpha = 0.44 + lfo41 * 0.22 + lfo19 * 0.08;
+        const crtAlpha = 0.42 + lfo131 * 0.16;
         mainCtx.save();
         mainCtx.globalCompositeOperation = 'source-over';
-        mainCtx.globalAlpha = Math.min(0.84, crtAlpha);
+        mainCtx.globalAlpha = Math.min(0.76, crtAlpha);
         mainCtx.drawImage(crtOverlay.canvas, 0, 0);
         mainCtx.restore();
       }
