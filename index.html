@@ -89,7 +89,7 @@
       </svg>
     </button>
 
-    <a class="icon-btn" href="https://sfm.click/b/Uu2wg" target="_blank" rel="noopener" aria-label="Bandcamp">
+    <a id="btn-bandcamp" class="icon-btn" href="https://sfm.click/b/Uu2wg" target="_blank" rel="noopener" aria-label="Bandcamp">
       <svg viewBox="0 0 24 24" fill="none">
         <polygon points="1,18.5 8,5.5 23,5.5 16,18.5" fill="currentColor"/>
       </svg>
@@ -143,7 +143,31 @@
       const iconSpeakerOn = document.getElementById('icon-speaker-on');
       const btnStudio = document.getElementById('btn-studio');
 
+
+      /* =========================================================================
+         NON-BLOCKING GOATCOUNTER EVENT HELPER (SAFE WITHOUT VPN / WITH ADBLOCK)
+         ========================================================================= */
+      function trackEvent(eventPath, eventTitle) {
+        try {
+          if (window.goatcounter && typeof window.goatcounter.count === 'function') {
+            window.goatcounter.count({
+              path: eventPath,
+              title: eventTitle || eventPath,
+              event: true
+            });
+          }
+        } catch (_) {}
+      }
+
+      const btnBandcamp = document.getElementById('btn-bandcamp');
+      if (btnBandcamp) {
+        btnBandcamp.addEventListener('click', () => {
+          trackEvent('click-bandcamp', 'Bandcamp / Release Link');
+        });
+      }
+
       btnStudio.addEventListener('click', () => {
+        trackEvent('open-studio', 'Enter Studio');
         window.location.href = './studio.html';
       });
 
@@ -288,6 +312,7 @@
         }
         failedInRow = 0;
         setSpeakerUI(true);
+        trackEvent('play-audio', 'Showcase Audio Play');
         playCurrentTrack();
       });
 
@@ -1615,5 +1640,7 @@
       requestAnimationFrame(renderFrame);
     })();
   </script>
+  <script data-goatcounter="https://gazonbalon.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.js"></script>
 </body>
 </html>

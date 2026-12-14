@@ -780,6 +780,22 @@
       'use strict';
 
       /* =========================================================================
+         NON-BLOCKING GOATCOUNTER EVENT HELPER (SAFE WITHOUT VPN / WITH ADBLOCK)
+         ========================================================================= */
+      function trackEvent(eventPath, eventTitle) {
+        try {
+          if (window.goatcounter && typeof window.goatcounter.count === 'function') {
+            window.goatcounter.count({
+              path: eventPath,
+              title: eventTitle || eventPath,
+              event: true
+            });
+          }
+        } catch (_) {}
+      }
+
+
+      /* =========================================================================
          LOCKED DEFAULT PRESET (IDENTICAL CORE MATH TO INDEX.HTML)
          ========================================================================= */
       const DEFAULT_DELAY_PRESET = {
@@ -1000,6 +1016,7 @@
           lineSourceNode = audioCtx.createMediaStreamSource(lineStream);
           lineSourceNode.connect(inputGainNode);
           activeAudioMode = 'line';
+          trackEvent('studio-audio-line', 'Studio Line/Mic Input');
           syncAudioModeUI();
         } catch (_) {
           activeAudioMode = 'none';
@@ -2327,7 +2344,9 @@
 
         const doc = projectorWin.document;
         doc.open();
-        doc.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>gazonbalon // projector</title><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;cursor:none;}canvas{width:100vw;height:100vh;display:block;background:#000;}</style></head><body><canvas id="proj"></canvas></body></html>');
+        doc.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>gazonbalon // projector</title><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;cursor:none;}canvas{width:100vw;height:100vh;display:block;background:#000;}</style></head><body><canvas id="proj"></canvas>  <script data-goatcounter="https://gazonbalon.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.js"></script>
+</body></html>');
         doc.close();
 
         projectorCanvas = doc.getElementById('proj');
@@ -2350,12 +2369,14 @@
         });
 
         document.getElementById('out-proj-btn').classList.add('active');
+        trackEvent('studio-projector', 'Studio Pop-out Projector');
       }
 
       document.getElementById('out-proj-btn').addEventListener('click', openPopoutProjector);
 
       document.getElementById('out-png-btn').addEventListener('click', () => {
         const link = document.createElement('a');
+        trackEvent('studio-snapshot-png', 'Studio PNG Snapshot');
         link.download = `gazonbalon_${Date.now()}.png`;
         link.href = mainCanvas.toDataURL('image/png');
         link.click();
@@ -2422,6 +2443,7 @@
         };
 
         mediaRecorder.start(250);
+        trackEvent('studio-rec-webm', 'Studio Start WebM Recording');
         btn.classList.add('rec-active');
         btn.textContent = '■ STOP REC';
       });
