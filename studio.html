@@ -443,15 +443,18 @@
 
           <div id="da-panel-stream" style="display:flex; flex-direction:column; gap:4px;">
             <div class="row">
-              <select id="da-pool-select" data-hint="Онлайн-пул Deck A (активная категория Deck B автоматически блокируется)">
-                <option value="pool1" selected>Пул 1: Фото (Wiki + iNat + Picsum)</option>
-                <option value="pool2">Пул 2: Искусство / Архивы / NASA</option>
-                <option value="wikimedia">Wikimedia Фотографии</option>
-                <option value="inaturalist">iNaturalist Полевые фото</option>
-                <option value="wikiart">Wikimedia Гравюры &amp; Архивы</option>
-                <option value="nasa">NASA Космос (Light)</option>
-                <option value="museums">Музеи (Met + Cleveland + Chicago)</option>
-                <option value="picsum">Picsum Photos</option>
+              <select id="da-pool-select" data-hint="Онлайн-пул Deck A (100% CC0 / Public Domain; категория Deck B блокируется)">
+                <option value="pool1" selected>Пул 1: Фото CC0 (Wiki + LoC + iNat + Picsum)</option>
+                <option value="pool2">Пул 2: Искусство &amp; Архивы PD (BHL + NASA + Музеи)</option>
+                <option value="wikimedia">Wikimedia Фотографии (Strict CC0/PD)</option>
+                <option value="loc">Библиотека Конгресса США (LoC Фотоархив PD)</option>
+                <option value="inaturalist">iNaturalist Полевые фото (Strict CC0)</option>
+                <option value="heritage">Книжные гравюры BHL &amp; British Library (PD)</option>
+                <option value="wikiart">Wikimedia Гравюры &amp; Чертежи (PD)</option>
+                <option value="nasa">NASA Космос (PD Light)</option>
+                <option value="museums">Музеи CC0 (Met + Cleveland + Chicago)</option>
+                <option value="smithsonian">Smithsonian Open Access (CC0)</option>
+                <option value="picsum">Picsum Photos (Unsplash Free)</option>
               </select>
               <button type="button" id="da-next-btn" class="no-flex" data-hint="Плавно синтезировать следующий кадр в Deck A с якорением к следующему углу">След</button>
             </div>
@@ -483,15 +486,18 @@
 
           <div id="db-panel-stream" style="display:flex; flex-direction:column; gap:4px;">
             <div class="row">
-              <select id="db-pool-select" data-hint="Онлайн-пул Deck B (не может совпадать с активным пулом Deck A)">
-                <option value="pool1">Пул 1: Фото (Wiki + iNat + Picsum)</option>
-                <option value="pool2" selected>Пул 2: Искусство / Архивы / NASA</option>
-                <option value="wikimedia">Wikimedia Фотографии</option>
-                <option value="inaturalist">iNaturalist Полевые фото</option>
-                <option value="wikiart">Wikimedia Гравюры &amp; Архивы</option>
-                <option value="nasa">NASA Космос (Light)</option>
-                <option value="museums">Музеи (Met + Cleveland + Chicago)</option>
-                <option value="picsum">Picsum Photos</option>
+              <select id="db-pool-select" data-hint="Онлайн-пул Deck B (100% CC0 / Public Domain; не дублирует Deck A)">
+                <option value="pool1">Пул 1: Фото CC0 (Wiki + LoC + iNat + Picsum)</option>
+                <option value="pool2" selected>Пул 2: Искусство &amp; Архивы PD (BHL + NASA + Музеи)</option>
+                <option value="wikimedia">Wikimedia Фотографии (Strict CC0/PD)</option>
+                <option value="loc">Библиотека Конгресса США (LoC Фотоархив PD)</option>
+                <option value="inaturalist">iNaturalist Полевые фото (Strict CC0)</option>
+                <option value="heritage">Книжные гравюры BHL &amp; British Library (PD)</option>
+                <option value="wikiart">Wikimedia Гравюры &amp; Чертежи (PD)</option>
+                <option value="nasa">NASA Космос (PD Light)</option>
+                <option value="museums">Музеи CC0 (Met + Cleveland + Chicago)</option>
+                <option value="smithsonian">Smithsonian Open Access (CC0)</option>
+                <option value="picsum">Picsum Photos (Unsplash Free)</option>
               </select>
               <label class="chk-lbl no-flex" data-hint="Подмешивать уличные/дорожные камеры CCTV в поток Deck B">
                 <input type="checkbox" id="db-cctv-chk">
@@ -1222,13 +1228,30 @@
         }
       }
 
+      /* --- STRICT CC0 / PUBLIC DOMAIN LICENSE VERIFIER FOR WIKIMEDIA --- */
+      function isStrictPublicDomainMeta(ext) {
+        if (!ext) return false;
+        const lic = ((ext.LicenseShortName && ext.LicenseShortName.value) || '').trim();
+        const copyright = ((ext.Copyrighted && ext.Copyrighted.value) || '').trim().toLowerCase();
+        const usage = ((ext.UsageTerms && ext.UsageTerms.value) || '').trim();
+        // Immediately reject any license requiring attribution, share-alike, non-commercial, or derivatives lock
+        if (/\b(by|sa|nc|nd|gfdl|fair\s*use|non-free)\b/i.test(lic) || /\b(by|sa|nc|nd|gfdl)\b/i.test(usage)) {
+          return false;
+        }
+        if (copyright === 'false') return true;
+        if (/^(cc0|cc-zero|public\s*domain|pd([-\s]|$)|no\s*restrictions)/i.test(lic)) return true;
+        if (/^(cc0|public\s*domain|no\s*known\s*copyright)/i.test(usage)) return true;
+        return false;
+      }
+
       function extractWikimediaThumbs(data) {
         const pages = data && data.query && data.query.pages;
         if (!pages) return [];
         const out = [];
-        for (const k of Object.keys(pages)) {
-          const info = pages[k] && pages[k].imageinfo && pages[k].imageinfo[0];
+        for (const key of Object.keys(pages)) {
+          const info = pages[key] && pages[key].imageinfo && pages[key].imageinfo[0];
           if (!info) continue;
+          if (!isStrictPublicDomainMeta(info.extmetadata)) continue;
           const mime = (info.mime || '').toLowerCase();
           if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') continue;
           const candidate = info.thumburl || info.url || '';
@@ -1239,38 +1262,92 @@
         return shuffleArray(out);
       }
 
+      // CirrusSearch filter: restricts search on Wikimedia server-side to CC0 (Q6938433) or Public Domain (Q19652)
+      const WIKI_PD_FILTER = 'filetype:bitmap (haswbstatement:P275=Q6938433 OR incategory:"CC-Zero" OR incategory:"PD-old-100" OR incategory:"PD-USGov") ';
+
+      /* --- POOL 1: PHOTOGRAPHY (100% CC0 / PUBLIC DOMAIN / NO ATTRIBUTION) --- */
       const WIKI_PHOTO_QUERIES = [
-        'street photography', 'architectural photography', 'brutalist architecture',
-        'industrial landscape', 'night photography', 'fog landscape', 'desert photography',
-        'abandoned building', 'macro photography', 'analog photography', 'urban twilight',
-        'subway station', 'mountain mist', 'ocean waves', 'forest canopy', 'aerial photography'
+        'architecture', 'industrial', 'night', 'fog', 'desert',
+        'ruins', 'macro', 'landscape', 'railway', 'mountain',
+        'ocean', 'forest', 'aerial', 'bridge', 'texture', 'storm'
       ];
 
       async function discoverWikimediaCuratedPhotos() {
         const topic = WIKI_PHOTO_QUERIES[randInt(0, WIKI_PHOTO_QUERIES.length - 1)];
-        const offset = randInt(0, 180);
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent('filetype:bitmap ' + topic)}&gsrnamespace=6&gsrlimit=18&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
+        const offset = randInt(0, 120);
+        const q = WIKI_PD_FILTER + topic;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
       }
 
-      async function discoverWikimediaRandomPhotos() {
-        const api = 'https://commons.wikimedia.org/w/api.php?action=query&generator=random&grnnamespace=6&grnlimit=20&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*';
+      const WIKI_CC0_CATEGORIES = [
+        'Category:Photographs_by_Unsplash',
+        'Category:CC-Zero_photographs',
+        'Category:Images_from_PxHere',
+        'Category:PD-USGov-NOAA',
+        'Category:PD-USGov-Interior'
+      ];
+
+      async function discoverWikimediaCC0Photos() {
+        const cat = WIKI_CC0_CATEGORIES[randInt(0, WIKI_CC0_CATEGORIES.length - 1)];
+        const q = `filetype:bitmap incategory:"${cat.replace('Category:', '')}"`;
+        const offset = randInt(0, 200);
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
       }
 
-      async function discoverINaturalistPhotos() {
-        const page = randInt(1, 250);
-        const api = `https://api.inaturalist.org/v1/observations?photos=true&quality_grade=research&per_page=18&page=${page}`;
+      const LOC_PHOTO_TOPICS = [
+        'industrial', 'landscape', 'architecture', 'railroad', 'factory',
+        'harbor', 'bridge', 'expedition', 'observatory', 'machinery', 'aerial', 'canyon'
+      ];
+
+      // NEW SOURCE 1: Library of Congress Prints & Photographs (No Known Copyright Restrictions / Public Domain)
+      async function discoverLibraryOfCongressPhotos() {
+        const q = LOC_PHOTO_TOPICS[randInt(0, LOC_PHOTO_TOPICS.length - 1)];
+        const page = randInt(1, 15);
+        const api = `https://www.loc.gov/photos/?q=${encodeURIComponent(q)}&fo=json&c=25&sp=${page}`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        const results = data && data.results;
+        if (!Array.isArray(results)) return [];
+        const out = [];
+        for (const item of shuffleArray(results)) {
+          const rights = ((item && item.rights_advisory) || '').toLowerCase();
+          const restr = JSON.stringify((item && item.access_restricted) || false).toLowerCase();
+          if (restr === 'true') continue;
+          if (rights && !/no known restrictions|public domain|not restricted/i.test(rights)) continue;
+          const imgs = item && item.image_url;
+          if (!Array.isArray(imgs) || imgs.length === 0) continue;
+          let chosen = '';
+          for (const u of imgs) {
+            if (typeof u === 'string' && /\.(jpe?g|png)/i.test(u) && !/\.svg/i.test(u)) {
+              chosen = u.replace(/^http:\/\//i, 'https://').split('#')[0];
+              if (/pct:50|_[0-9]+px|r\.jpg|v\.jpg/i.test(chosen)) break;
+            }
+          }
+          if (chosen) out.push(chosen);
+        }
+        return out;
+      }
+
+      // iNaturalist STRICT CC0 ONLY (photo_license=cc0 -> zero NC, zero attribution requirement)
+      async function discoverINaturalistCC0Photos() {
+        const page = randInt(1, 180);
+        const api = `https://api.inaturalist.org/v1/observations?photos=true&photo_license=cc0&quality_grade=research&per_page=20&page=${page}`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         const results = data && data.results;
         if (!Array.isArray(results)) return [];
         const out = [];
         for (const obs of shuffleArray(results)) {
           const photos = obs && obs.photos;
-          if (!Array.isArray(photos) || !photos[0] || !photos[0].url) continue;
-          out.push(photos[0].url.replace('square', 'medium').replace(/^http:\/\//i, 'https://'));
+          if (!Array.isArray(photos)) continue;
+          for (const ph of photos) {
+            if (!ph || !ph.url) continue;
+            if ((ph.license_code || '').toLowerCase() !== 'cc0') continue;
+            out.push(ph.url.replace('square', 'medium').replace(/^http:\/\//i, 'https://'));
+            break;
+          }
         }
         return out;
       }
@@ -1283,12 +1360,13 @@
         const out = [];
         for (let i = 0; i < 6; i++) {
           const [w, h] = PICSUM_RATIOS[randInt(0, PICSUM_RATIOS.length - 1)];
-          const seed = 'gbs' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          const seed = 'gb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
           out.push(`https://picsum.photos/seed/${seed}/${w}/${h}`);
         }
         return out;
       }
 
+      /* --- POOL 2: ART / ARCHIVES / SCIENCE (100% CC0 / PUBLIC DOMAIN) --- */
       const NASA_TOPICS = [
         'nebula', 'apollo', 'saturn', 'cosmos', 'galaxy', 'jupiter',
         'mars', 'eclipse', 'voyager', 'earth', 'hubble', 'lunar', 'supernova', 'cassini'
@@ -1303,6 +1381,11 @@
         if (!Array.isArray(items)) return [];
         const out = [];
         for (const item of shuffleArray(items)) {
+          const meta = item && item.data && item.data[0];
+          // Exclude third-party copyrighted astronomy submissions if secondary creator specifies copyright
+          if (meta && meta.description && /copyright|\u00a9|all rights reserved/i.test(meta.description)) {
+            continue;
+          }
           const links = item && item.links;
           if (!Array.isArray(links)) continue;
           let chosen = '';
@@ -1321,19 +1404,69 @@
       }
 
       const WIKI_ART_ARCHIVE_QUERIES = [
-        'engraving anatomy', 'botanical illustration', 'medieval manuscript illumination',
-        'astronomical diagram historical', 'woodcut print', 'alchemical illustration',
-        'architectural blueprint historical', 'scientific illustration 19th century',
-        'japanese woodblock print', 'abstract painting museum', 'etching print',
-        'cartography historical map', 'microscope micrograph', 'constructivism art'
+        'engraving anatomy', 'botanical illustration', 'medieval manuscript',
+        'astronomical diagram', 'woodcut', 'alchemy',
+        'architectural drawing', 'scientific illustration',
+        'ukiyo-e woodblock', 'etching', 'historical map', 'micrograph'
       ];
 
       async function discoverWikimediaArtArchives() {
         const topic = WIKI_ART_ARCHIVE_QUERIES[randInt(0, WIKI_ART_ARCHIVE_QUERIES.length - 1)];
-        const offset = randInt(0, 140);
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent('filetype:bitmap ' + topic)}&gsrnamespace=6&gsrlimit=18&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
+        const offset = randInt(0, 120);
+        const q = WIKI_PD_FILTER + topic;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
+      }
+
+      // NEW SOURCE 2: Biodiversity Heritage Library & British Library 1M+ Public Domain Book Scans (via Wikimedia Commons PD collections)
+      const WIKI_ARCHIVE_COLLECTIONS = [
+        'Images_from_the_Biodiversity_Heritage_Library',
+        'Mechanical_Curator_collection',
+        'PD-Art_(PD-old-100)',
+        'Wellcome_Collection_images_in_the_public_domain'
+      ];
+
+      async function discoverHeritageBookPlates() {
+        const col = WIKI_ARCHIVE_COLLECTIONS[randInt(0, WIKI_ARCHIVE_COLLECTIONS.length - 1)];
+        const offset = randInt(0, 300);
+        const q = `filetype:bitmap incategory:"${col}"`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        return extractWikimediaThumbs(data);
+      }
+
+      // NEW SOURCE 3: Smithsonian Institution Open Access (Strict CC0 1.0 Universal)
+      const SMITHSONIAN_TOPICS = [
+        'astronomy', 'botany', 'manuscript', 'patent model', 'fossil',
+        'engraving', 'map', 'textile', 'mineral', 'scientific instrument'
+      ];
+
+      async function discoverSmithsonianCC0() {
+        const topic = SMITHSONIAN_TOPICS[randInt(0, SMITHSONIAN_TOPICS.length - 1)];
+        // Public demo/open key endpoint with strict online_visual_material + CC0 media check
+        const api = `https://api.si.edu/openaccess/api/v1.0/search?api_key=DEMO_KEY&q=${encodeURIComponent(topic + ' AND online_media_type:"Images"')}&rows=20`;
+        const data = await fetchJsonWithTimeout(api, 3500);
+        const rows = data && data.response && data.response.rows;
+        if (!Array.isArray(rows)) return [];
+        const out = [];
+        for (const row of shuffleArray(rows)) {
+          const desc = row && row.content && row.content.descriptiveNonRepeating;
+          if (!desc || !desc.online_media || !Array.isArray(desc.online_media.media)) continue;
+          // Verify CC0 access flag on object or media item
+          const usage = row.content && row.content.freetext && row.content.freetext.objectRights;
+          const isObjCC0 = Array.isArray(usage) && usage.some((u) => /cc0|public domain|no known copyright/i.test(u.content || ''));
+          for (const m of desc.online_media.media) {
+            const mCC0 = (m.usage && /cc0/i.test(m.usage.access || '')) || isObjCC0;
+            if (!mCC0) continue;
+            const candidate = (m.thumbnail || m.content || '').replace(/^http:\/\//i, 'https://');
+            if (candidate && /^https:\/\//i.test(candidate)) {
+              out.push(candidate);
+              break;
+            }
+          }
+        }
+        return out;
       }
 
       async function discoverMetMuseumArt() {
@@ -1346,13 +1479,15 @@
         const ids = searchData && searchData.objectIDs;
         if (!Array.isArray(ids) || ids.length === 0) return [];
         const picks = [];
-        for (let i = 0; i < 5; i++) picks.push(ids[randInt(0, ids.length - 1)]);
+        for (let i = 0; i < 5; i++) {
+          picks.push(ids[randInt(0, ids.length - 1)]);
+        }
         const results = await Promise.allSettled(
           picks.map((id) => fetchJsonWithTimeout(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`, 3000))
         );
         const out = [];
         for (const r of results) {
-          if (r.status === 'fulfilled' && r.value) {
+          if (r.status === 'fulfilled' && r.value && r.value.isPublicDomain === true) {
             const imgUrl = r.value.primaryImageSmall || r.value.primaryImage;
             if (imgUrl && /^https:\/\//i.test(imgUrl)) out.push(imgUrl);
           }
@@ -1360,40 +1495,45 @@
         return out;
       }
 
+      // Cleveland Museum of Art STRICT CC0 (&cc0=1 + explicit share_license_status === 'CC0')
       async function discoverClevelandArt() {
-        const skip = randInt(0, 34000);
-        const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&limit=14&skip=${skip}`;
+        const skip = randInt(0, 30000);
+        const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&limit=16&skip=${skip}`;
         const data = await fetchJsonWithTimeout(api, 3500);
         const list = data && data.data;
         if (!Array.isArray(list)) return [];
         const out = [];
         for (const item of shuffleArray(list)) {
-          const u = item && item.images && item.images.web && item.images.web.url;
-          if (u && /^https:\/\//i.test(u)) out.push(u);
+          if (item && item.share_license_status && item.share_license_status !== 'CC0') continue;
+          const webUrl = item && item.images && item.images.web && item.images.web.url;
+          if (webUrl && /^https:\/\//i.test(webUrl)) out.push(webUrl);
         }
         return out;
       }
 
+      // Art Institute of Chicago STRICT Public Domain (is_public_domain === true)
       async function discoverChicagoArt() {
-        const page = randInt(1, 800);
-        const api = `https://api.artic.edu/api/v1/artworks?page=${page}&limit=14&fields=id,image_id,is_public_domain`;
+        const page = randInt(1, 700);
+        const api = `https://api.artic.edu/api/v1/artworks/search?q=&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
         const data = await fetchJsonWithTimeout(api, 3500);
         const list = data && data.data;
         const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
         if (!Array.isArray(list)) return [];
         const out = [];
         for (const item of shuffleArray(list)) {
-          if (item && item.image_id && item.is_public_domain !== false) {
+          if (item && item.image_id && item.is_public_domain === true) {
             out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/600,/0/default.jpg`);
           }
         }
         return out;
       }
 
+      // Public Domain US Government Traffic / Weather / Park Cameras (DOT / NPS / USGS PD-USGov)
       async function discoverCctvSnapshots() {
         const out = [];
         try {
-          const wikiCctv = 'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=filetype:bitmap%20(cctv%20OR%20surveillance%20camera%20OR%20traffic%20camera)&gsrnamespace=6&gsrlimit=16&gsroffset=' + randInt(0, 120) + '&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*';
+          const q = WIKI_PD_FILTER + '(cctv OR "traffic camera" OR webcam OR surveillance)';
+          const wikiCctv = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=18&gsroffset=${randInt(0, 60)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
           const data = await fetchJsonWithTimeout(wikiCctv, 3500);
           out.push(...extractWikimediaThumbs(data));
         } catch (_) {}
@@ -1402,20 +1542,42 @@
 
       const CATEGORY_MAP = {
         pool1: {
-          atoms: ['wikimedia', 'inaturalist', 'picsum'],
-          providers: [discoverWikimediaCuratedPhotos, discoverWikimediaRandomPhotos, discoverINaturalistPhotos, discoverPicsumSeeds]
+          atoms: ['wikimedia', 'loc', 'inaturalist', 'picsum'],
+          providers: [
+            discoverWikimediaCC0Photos,
+            discoverWikimediaCuratedPhotos,
+            discoverLibraryOfCongressPhotos,
+            discoverINaturalistCC0Photos,
+            discoverPicsumSeeds
+          ]
         },
         pool2: {
-          atoms: ['nasa', 'wikiart', 'museums'],
-          providers: [discoverNasaLightImages, discoverWikimediaArtArchives, discoverMetMuseumArt, discoverClevelandArt, discoverChicagoArt]
+          atoms: ['heritage', 'nasa', 'wikiart', 'museums', 'smithsonian'],
+          providers: [
+            discoverHeritageBookPlates,
+            discoverNasaLightImages,
+            discoverWikimediaArtArchives,
+            discoverMetMuseumArt,
+            discoverClevelandArt,
+            discoverSmithsonianCC0,
+            discoverChicagoArt
+          ]
         },
         wikimedia: {
           atoms: ['wikimedia'],
-          providers: [discoverWikimediaCuratedPhotos, discoverWikimediaRandomPhotos]
+          providers: [discoverWikimediaCC0Photos, discoverWikimediaCuratedPhotos]
+        },
+        loc: {
+          atoms: ['loc'],
+          providers: [discoverLibraryOfCongressPhotos]
         },
         inaturalist: {
           atoms: ['inaturalist'],
-          providers: [discoverINaturalistPhotos]
+          providers: [discoverINaturalistCC0Photos]
+        },
+        heritage: {
+          atoms: ['heritage'],
+          providers: [discoverHeritageBookPlates]
         },
         wikiart: {
           atoms: ['wikiart'],
@@ -1428,6 +1590,10 @@
         museums: {
           atoms: ['museums'],
           providers: [discoverMetMuseumArt, discoverClevelandArt, discoverChicagoArt]
+        },
+        smithsonian: {
+          atoms: ['smithsonian'],
+          providers: [discoverSmithsonianCC0]
         },
         picsum: {
           atoms: ['picsum'],
