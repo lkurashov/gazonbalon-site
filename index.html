@@ -495,7 +495,7 @@
         const topic = WIKI_PHOTO_QUERIES[randInt(0, WIKI_PHOTO_QUERIES.length - 1)];
         const offset = randInt(0, 120);
         const q = WIKI_PD_FILTER + topic;
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
       }
@@ -512,7 +512,7 @@
         const cat = WIKI_CC0_CATEGORIES[randInt(0, WIKI_CC0_CATEGORIES.length - 1)];
         const q = `filetype:bitmap incategory:"${cat.replace('Category:', '')}"`;
         const offset = randInt(0, 200);
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
       }
@@ -572,7 +572,7 @@
       }
 
       const PICSUM_RATIOS = [
-        [960, 640], [640, 960], [800, 800], [960, 720], [720, 960]
+        [1280, 854], [854, 1280], [1080, 1080], [1280, 960], [960, 1280]
       ];
 
       async function discoverPicsumSeeds() {
@@ -633,7 +633,7 @@
         const topic = WIKI_ART_ARCHIVE_QUERIES[randInt(0, WIKI_ART_ARCHIVE_QUERIES.length - 1)];
         const offset = randInt(0, 120);
         const q = WIKI_PD_FILTER + topic;
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
       }
@@ -650,7 +650,7 @@
         const col = WIKI_ARCHIVE_COLLECTIONS[randInt(0, WIKI_ARCHIVE_COLLECTIONS.length - 1)];
         const offset = randInt(0, 300);
         const q = `filetype:bitmap incategory:"${col}"`;
-        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=800&format=json&origin=*`;
+        const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=24&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
       }
@@ -741,7 +741,7 @@
         const out = [];
         for (const item of shuffleArray(list)) {
           if (item && item.image_id && item.is_public_domain === true) {
-            out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/600,/0/default.jpg`);
+            out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
           }
         }
         return out;
@@ -828,22 +828,23 @@
           img,
           corner,
           bornMs: nowMs,
-          panDurationMs: Math.max(4000, panDurationMs)
+          panDurationMs: Math.max(8000, panDurationMs)
         };
       }
 
-      function createDeck(providers, minHoldMs, maxHoldMs) {
+      function createDeck(providers, minHoldMs, maxHoldMs, startInverse) {
         return {
           providers,
           urlStash: [],
           queue: [],
           inFlight: 0,
           providerCursor: 0,
-          current: null,   // { img, corner, bornMs, panDurationMs }
-          prev: null,      // { img, corner, bornMs, panDurationMs }
+          current: null,
+          prev: null,
           morphStartMs: 0,
-          morphDurationMs: 7000,
+          morphDurationMs: 9500,
           morphProgress: 1,
+          morphInverse: Boolean(startInverse),
           lastSwitchMs: 0,
           nextSwitchDelayMs: randInt(minHoldMs, maxHoldMs),
           minHoldMs,
@@ -859,8 +860,9 @@
           discoverINaturalistCC0Photos,
           discoverPicsumSeeds
         ],
-        7000,
-        10000
+        9500,
+        13000,
+        false
       );
 
       const deckB = createDeck(
@@ -873,8 +875,9 @@
           discoverSmithsonianCC0,
           discoverChicagoArt
         ],
-        7500,
-        11000
+        10500,
+        14000,
+        true
       );
 
       async function pullCandidateUrl(deck) {
@@ -914,7 +917,7 @@
 
           if (!deck.current) {
             const now = performance.now();
-            deck.current = wrapAnchoredFrame(img, now, deck.nextSwitchDelayMs + 7000);
+            deck.current = wrapAnchoredFrame(img, now, deck.nextSwitchDelayMs + 11000);
             deck.morphProgress = 1;
             deck.lastSwitchMs = now;
           } else {
@@ -935,19 +938,20 @@
       }
 
       function advanceDeckFrame(deck, nowMs) {
-        if (deck.prev && deck.morphProgress < 0.85) return false;
+        if (deck.prev && deck.morphProgress < 0.88) return false;
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
         }
         const nextImg = deck.queue.shift();
-        const morphDur = randInt(6000, 8000);
-        const nextDelay = morphDur + randInt(1200, 3200);
-        // Pan spans full lifecycle: emergence + hold + lingering outgoing tail (~14-18s)
-        const totalPanSpan = nextDelay + 7000;
+        const morphDur = randInt(8500, 11500);
+        const nextDelay = morphDur + randInt(2200, 4500);
+        // Ultra-fluid diagonal pan spans emergence + hold + outgoing dissolve (~22-27s)
+        const totalPanSpan = nextDelay + 9500;
 
         deck.prev = deck.current;
         deck.current = wrapAnchoredFrame(nextImg, nowMs, totalPanSpan);
+        deck.morphInverse = !deck.morphInverse; // Alternates luminous delay morph <-> inverse solarized dissolve
         deck.morphStartMs = nowMs;
         deck.morphDurationMs = morphDur;
         deck.morphProgress = 0;
@@ -1104,6 +1108,25 @@
            2: Bottom-Left  -> start (0, h - dh)      -> pan to (w - dw, 0)
            3: Top-Left     -> start (0, 0)           -> pan to (w - dw, h - dh)
          ========================================================================= */
+      function quinticSmooth(t) {
+        return t * t * t * (t * (t * 6 - 15) + 10);
+      }
+
+      function cosineEase(t) {
+        return 0.5 - 0.5 * Math.cos(t * Math.PI);
+      }
+
+      /* =========================================================================
+         2X SMALLER-DIMENSION SCALE + 4-CORNER ANCHOR + TRUE DIAGONAL GLIDE
+         Smaller image dimension is scaled to 2x of the canvas coverage requirement:
+           scale = 2.0 * Math.max(w / iw, h / ih)
+           -> dw >= 2*w AND dh >= 2*h (guaranteed full diagonal travel on both axes!)
+         Corner cycle:
+           0: Top-Right    (w - dw, 0)      ---> Bottom-Left  (0, h - dh)
+           1: Bottom-Right (w - dw, h - dh) ---> Top-Left     (0, 0)
+           2: Bottom-Left  (0, h - dh)      ---> Top-Right    (w - dw, 0)
+           3: Top-Left     (0, 0)           ---> Bottom-Right (w - dw, h - dh)
+         ========================================================================= */
       function drawAnchoredCoverPan(ctx, frame, w, h, alpha, nowMs) {
         if (!frame || !frame.img) return;
         const img = frame.img;
@@ -1111,29 +1134,29 @@
         const ih = img.naturalHeight || img.height;
         if (!iw || !ih) return;
 
-        // Proportional scale that guarantees full screen tiling (dw >= w AND dh >= h)
-        const scale = Math.max(w / iw, h / ih);
+        // 2x over-cover scale: the tighter/smaller axis is 2x the screen size, larger axis proportionally >= 2x
+        const scale = 2.0 * Math.max(w / iw, h / ih);
         const dw = iw * scale;
         const dh = ih * scale;
 
-        const overX = w - dw; // <= 0 when dw > w, 0 when dw === w
-        const overY = h - dh; // <= 0 when dh > h, 0 when dh === h
+        const overX = w - dw; // strictly negative (<= -w)
+        const overY = h - dh; // strictly negative (<= -h)
 
         let startX = 0, startY = 0, endX = 0, endY = 0;
         switch (frame.corner & 3) {
-          case 0: // Top-Right (правый верхний)
+          case 0: // Top-Right -> diagonally to Bottom-Left
             startX = overX; startY = 0;
             endX = 0;       endY = overY;
             break;
-          case 1: // Bottom-Right (правый нижний)
+          case 1: // Bottom-Right -> diagonally to Top-Left
             startX = overX; startY = overY;
             endX = 0;       endY = 0;
             break;
-          case 2: // Bottom-Left (левый нижний)
+          case 2: // Bottom-Left -> diagonally to Top-Right
             startX = 0;     startY = overY;
             endX = overX;   endY = 0;
             break;
-          case 3: // Top-Left (левый верхний)
+          case 3: // Top-Left -> diagonally to Bottom-Right
           default:
             startX = 0;     startY = 0;
             endX = overX;   endY = overY;
@@ -1141,20 +1164,21 @@
         }
 
         const rawP = Math.min(1, Math.max(0, (nowMs - frame.bornMs) / frame.panDurationMs));
-        // Fluid analog glide from t=0 all the way to the unrevealed opposite edge
-        const smoothP = rawP * rawP * (3 - 2 * rawP);
-        const panT = 0.25 * smoothP + 0.75 * rawP;
+        // Silky zero-jerk cosine trajectory across the full diagonal
+        const panT = cosineEase(rawP);
 
         const dx = startX + (endX - startX) * panT;
         const dy = startY + (endY - startY) * panT;
 
         ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.globalAlpha = alpha;
         ctx.drawImage(img, dx, dy, dw, dh);
         ctx.restore();
       }
 
-      // Renders 6-8s organic synthesis of panning frames + lingering echo-tail buffer
+      // Alternates organic luminous synthesis & inverse solarized (difference/exclusion) dissolve
       function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
         const fgCtx = fgTargetBuf.ctx;
         const tailCtx = tailTargetBuf.ctx;
@@ -1168,25 +1192,42 @@
           deck.morphProgress = rawT;
 
           if (rawT < 1) {
-            const emerge = rawT * rawT * (3 - 2 * rawT);
-            const linger = Math.pow(1 - rawT, 0.62);
-            const synthBloom = Math.sin(rawT * Math.PI);
+            const emerge = quinticSmooth(rawT);
+            const linger = Math.pow(1 - emerge, 0.58);
+            const bell = Math.sin(rawT * Math.PI);
 
+            // Base outgoing image continues its diagonal glide
             drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, linger, nowMs);
 
-            if (synthBloom > 0.02) {
-              fgCtx.save();
-              fgCtx.globalCompositeOperation = 'screen';
-              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, synthBloom * 0.65, nowMs);
-              fgCtx.restore();
+            if (deck.morphInverse) {
+              // INVERSE / SOLARIZED DISSOLVE: new frame carves through old frame's brights in negative space first
+              if (bell > 0.015) {
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'difference';
+                drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, bell * 0.82, nowMs);
+                fgCtx.globalCompositeOperation = 'exclusion';
+                drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, bell * 0.45, nowMs);
+                fgCtx.restore();
+              }
+              // Then smoothly resolves into true positive polarity
+              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge * emerge, nowMs);
+            } else {
+              // LUMINOUS ECHO DISSOLVE
+              if (bell > 0.015) {
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'screen';
+                drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, bell * 0.62, nowMs);
+                fgCtx.restore();
+              }
+              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge, nowMs);
             }
-            drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge, nowMs);
 
-            const tailPersistence = Math.pow(1 - rawT, 0.42);
+            // Lingering echo-tail buffer for 48-frame delay ring
+            const tailPersistence = Math.pow(1 - rawT, 0.40);
             drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.88, nowMs);
             tailCtx.save();
-            tailCtx.globalCompositeOperation = 'screen';
-            drawAnchoredCoverPan(tailCtx, deck.current, procW, procH, emerge * 0.85, nowMs);
+            tailCtx.globalCompositeOperation = deck.morphInverse ? 'exclusion' : 'screen';
+            drawAnchoredCoverPan(tailCtx, deck.current, procW, procH, (0.35 * bell + 0.65 * emerge) * 0.86, nowMs);
             tailCtx.restore();
             return;
           }
@@ -1236,7 +1277,7 @@
         mCtx.drawImage(srcB, 0, 0);
 
         const centerThresh = 215 - mix * 175;
-        const feather = 46;
+        const feather = 54;
         const invFeather = 1 / (feather * 2);
 
         const imgData = mCtx.getImageData(0, 0, procW, procH);
@@ -1263,12 +1304,57 @@
         outCtx.drawImage(lumaTempBuf.canvas, 0, 0);
       }
 
-      const SHOWCASE_MODES = ['motionEcho', 'cleanCrossfade', 'hardLuma'];
+      // Inverse optical phase-cancellation dissolve between Deck A and Deck B
+      function buildInversePhaseSynthesis(srcA, srcB, mix, outCtx) {
+        outCtx.clearRect(0, 0, procW, procH);
+        const sCurve = quinticSmooth(mix);
+        const invBell = Math.sin(mix * Math.PI);
+
+        // Base anchor layer transitions smoothly between A and B
+        if (1 - sCurve > 0.005) {
+          outCtx.globalAlpha = Math.pow(1 - sCurve, 0.72);
+          outCtx.drawImage(srcA, 0, 0);
+        }
+        if (sCurve > 0.005) {
+          outCtx.globalAlpha = Math.pow(sCurve, 0.72);
+          outCtx.drawImage(srcB, 0, 0);
+        }
+
+        // Inverse phase cancellation (difference + exclusion) peaks when both images intersect
+        if (invBell > 0.01) {
+          const challenger = mix < 0.5 ? srcB : srcA;
+          outCtx.save();
+          outCtx.globalCompositeOperation = 'difference';
+          outCtx.globalAlpha = invBell * 0.78;
+          outCtx.drawImage(challenger, 0, 0);
+          outCtx.globalCompositeOperation = 'exclusion';
+          outCtx.globalAlpha = invBell * 0.42;
+          outCtx.drawImage(challenger, 0, 0);
+          outCtx.restore();
+        }
+        outCtx.globalAlpha = 1;
+      }
+
+      // Alternates strictly: Delay Phase <-> Inverse Dissolve Phase
+      const SHOWCASE_MODES = [
+        'motionEcho',       // Phase 1: Deep 48-frame Chrono-RGB Delay Tunnel
+        'inverseDissolve',  // Phase 2: Intimate Inverse / Negative Dissolve (delay breathes down)
+        'hardLuma',         // Phase 3: Delay Tunnel + Feathered Luma Silhouette
+        'inverseDissolve'   // Phase 4: Inverse / Solarized Dissolve
+      ];
+      const MODE_DELAY_WEIGHT = {
+        motionEcho: 1.0,
+        hardLuma: 0.92,
+        cleanCrossfade: 0.65,
+        inverseDissolve: 0.28 // Delay tail recedes so inverse image-into-image dissolve shines cleanly
+      };
+
       let currentModeIdx = 0;
       let prevModeIdx = 0;
       let modeTransitionStartMs = 0;
-      const MODE_TRANSITION_MS = 6500;
-      let nextModeSwitchMs = performance.now() + randInt(26000, 36000);
+      const MODE_TRANSITION_MS = 9500;
+      let nextModeSwitchMs = performance.now() + randInt(20000, 27000);
+      let smoothedSubPunch = 0;
 
       function renderMixModePair(modeName, mix, outFgCtx, outSeedCtx) {
         outFgCtx.clearRect(0, 0, procW, procH);
@@ -1281,8 +1367,8 @@
         const tB = deckBTailBuf.canvas;
 
         if (modeName === 'motionEcho') {
-          const fgCurve = mix * mix * (3 - 2 * mix);
-          const overlapGlow = Math.sin(fgCurve * Math.PI) * 0.42;
+          const fgCurve = quinticSmooth(mix);
+          const overlapGlow = Math.sin(fgCurve * Math.PI) * 0.40;
 
           if (1 - fgCurve > 0.005) {
             outFgCtx.globalAlpha = 1 - fgCurve;
@@ -1308,6 +1394,17 @@
           outSeedCtx.drawImage(tA, 0, 0);
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
+        } else if (modeName === 'inverseDissolve') {
+          buildInversePhaseSynthesis(cA, cB, mix, outFgCtx);
+
+          // Subtle phase-inverted ghost into the quieted delay tail
+          outSeedCtx.globalAlpha = 0.55;
+          outSeedCtx.drawImage(tA, 0, 0);
+          outSeedCtx.globalCompositeOperation = 'difference';
+          outSeedCtx.globalAlpha = 0.55;
+          outSeedCtx.drawImage(tB, 0, 0);
+          outSeedCtx.globalCompositeOperation = 'source-over';
+          outSeedCtx.globalAlpha = 1;
         } else if (modeName === 'cleanCrossfade') {
           const weightA = Math.pow(1 - mix, 0.78);
           const weightB = Math.pow(mix, 0.78);
@@ -1318,7 +1415,7 @@
           if (weightB > 0.005) {
             outFgCtx.save();
             outFgCtx.globalCompositeOperation = 'screen';
-            outFgCtx.globalAlpha = Math.sin(mix * Math.PI) * 0.38;
+            outFgCtx.globalAlpha = Math.sin(mix * Math.PI) * 0.36;
             outFgCtx.drawImage(cB, 0, 0);
             outFgCtx.restore();
             outFgCtx.globalAlpha = mix;
@@ -1336,8 +1433,8 @@
         } else {
           buildOrganicLumaSynthesis(cA, cB, mix, outFgCtx);
           outSeedCtx.drawImage(outFgCtx.canvas, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'screen';
-          outSeedCtx.globalAlpha = 0.35;
+          outSeedCtx.globalCompositeOperation = 'exclusion';
+          outSeedCtx.globalAlpha = 0.34;
           outSeedCtx.drawImage(mix < 0.5 ? tB : tA, 0, 0);
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
@@ -1345,7 +1442,7 @@
       }
 
       /* =========================================================================
-         CHRONO-RGB + 48-FRAME RING BUFFER STEP
+         CHRONO-RGB + 48-FRAME RING BUFFER STEP (WITH BREATHING DELAY ENVELOPE)
          ========================================================================= */
       function computeChronoTaps(delayFrames, chronoSpread) {
         const maxTap = Math.min(RING_SIZE - 1, Math.max(1, Math.round(delayFrames)));
@@ -1357,7 +1454,7 @@
         return [lowTap, midTap, highTap];
       }
 
-      function stepRingBuffer() {
+      function stepRingBuffer(delayWaveWeight) {
         const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, PARAMS.chronoRGB);
         const idxR = (ringWriteIdx - tapR + RING_SIZE) % RING_SIZE;
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
@@ -1395,17 +1492,19 @@
         fCtx.fillStyle = '#000000';
         fCtx.fillRect(0, 0, procW, procH);
 
-        const baseZoom = 1.0 + (PARAMS.tunnelZoom / 100);
-        const punchOffset = audioState.subPunch * PARAMS.subZoomPunch * 0.14;
+        // Smooth viscous sub-punch (no micro-stutter) & breathing feedback depth
+        const baseZoom = 1.0 + (PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight);
+        const punchOffset = smoothedSubPunch * PARAMS.subZoomPunch * 0.095;
         const zoomScale = Math.max(0.55, Math.min(1.35, baseZoom + punchOffset));
         const spinRad = (PARAMS.spin * Math.PI) / 180;
+        const dynFeedback = PARAMS.delayFeedback * (0.42 + 0.58 * delayWaveWeight);
 
         fCtx.save();
         fCtx.translate(procW * 0.5, procH * 0.5);
         fCtx.rotate(spinRad);
         fCtx.scale(zoomScale, zoomScale);
         fCtx.translate(-procW * 0.5, -procH * 0.5);
-        fCtx.globalAlpha = PARAMS.delayFeedback;
+        fCtx.globalAlpha = dynFeedback;
 
         if (SUPPORTS_CTX_FILTER && PARAMS.acidHue !== 0) {
           fCtx.filter = `hue-rotate(${PARAMS.acidHue}deg)`;
@@ -1433,7 +1532,7 @@
         writeSlot.ctx.globalCompositeOperation = 'source-over';
         writeSlot.ctx.drawImage(feedbackStepBuf.canvas, 0, 0);
         writeSlot.ctx.globalCompositeOperation = 'screen';
-        writeSlot.ctx.globalAlpha = 0.74;
+        writeSlot.ctx.globalAlpha = 0.32 + 0.44 * delayWaveWeight;
         writeSlot.ctx.drawImage(seedBuf.canvas, 0, 0);
         writeSlot.ctx.globalAlpha = 1;
         writeSlot.ctx.globalCompositeOperation = 'source-over';
@@ -1456,6 +1555,10 @@
         maintainDeckQueue(deckB);
         updateAudioAnalysis(nowMs);
 
+        // Slew-limited sub-bass envelope for liquid zoom motion without sharp jerks
+        const targetPunch = audioState.subPunch;
+        smoothedSubPunch += (targetPunch - smoothedSubPunch) * (targetPunch > smoothedSubPunch ? 0.16 : 0.07);
+
         const hasA = deckA.current !== null;
         const hasB = deckB.current !== null;
 
@@ -1474,40 +1577,48 @@
         }
 
         if (audioState.kickTrigger) {
-          if (lastBassSwitchDeck === 'B' && hasA && nowMs - deckA.lastSwitchMs > 6200) {
+          if (lastBassSwitchDeck === 'B' && hasA && nowMs - deckA.lastSwitchMs > 8500) {
             if (advanceDeckFrame(deckA, nowMs)) {
               lastBassSwitchDeck = 'A';
             }
-          } else if (hasB && nowMs - deckB.lastSwitchMs > 6200) {
+          } else if (hasB && nowMs - deckB.lastSwitchMs > 8500) {
             if (advanceDeckFrame(deckB, nowMs)) {
               lastBassSwitchDeck = 'B';
             }
           }
         }
 
+        // Alternates Delay Tunnel <-> Inverse Image-into-Image Dissolve every 20-27s
         if (hasA && hasB && nowMs >= nextModeSwitchMs) {
           prevModeIdx = currentModeIdx;
           currentModeIdx = (currentModeIdx + 1) % SHOWCASE_MODES.length;
           modeTransitionStartMs = nowMs;
-          nextModeSwitchMs = nowMs + randInt(26000, 36000);
+          nextModeSwitchMs = nowMs + randInt(20000, 27000);
         }
 
         renderDeckSynthesis(deckA, deckABuf, deckATailBuf, nowMs);
         renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, nowMs);
 
+        // Ultra-smooth slow crossfader (~31s period)
         const elapsedSec = (nowMs - startMs) * 0.001;
-        let crossfader = 0.5 + 0.38 * Math.sin(elapsedSec * (TAU / 23.0) - Math.PI * 0.35);
+        let crossfader = 0.5 + 0.40 * Math.sin(elapsedSec * (TAU / 31.0) - Math.PI * 0.35);
         if (hasA && !hasB) crossfader = 0;
         else if (!hasA && hasB) crossfader = 1;
 
         const currentModeName = SHOWCASE_MODES[currentModeIdx];
         renderMixModePair(currentModeName, crossfader, fgBuf.ctx, seedBuf.ctx);
 
+        let activeDelayWeight = MODE_DELAY_WEIGHT[currentModeName] ?? 1.0;
+
         if (prevModeIdx !== currentModeIdx) {
           const rawBlend = Math.min(1, (nowMs - modeTransitionStartMs) / MODE_TRANSITION_MS);
-          const blendT = rawBlend * rawBlend * (3 - 2 * rawBlend);
+          const blendT = quinticSmooth(rawBlend);
+          const prevModeName = SHOWCASE_MODES[prevModeIdx];
+          const prevWeight = MODE_DELAY_WEIGHT[prevModeName] ?? 1.0;
+          activeDelayWeight = prevWeight + (activeDelayWeight - prevWeight) * blendT;
+
           if (rawBlend < 1) {
-            renderMixModePair(SHOWCASE_MODES[prevModeIdx], crossfader, prevFgBuf.ctx, prevSeedBuf.ctx);
+            renderMixModePair(prevModeName, crossfader, prevFgBuf.ctx, prevSeedBuf.ctx);
 
             fgBuf.ctx.save();
             fgBuf.ctx.globalCompositeOperation = 'destination-out';
@@ -1532,22 +1643,28 @@
         stepAccumulatorMs += dtMs;
         let steps = 0;
         while (stepAccumulatorMs >= STEP_MS && steps < 2) {
-          stepRingBuffer();
+          stepRingBuffer(activeDelayWeight);
           stepAccumulatorMs -= STEP_MS;
           steps++;
         }
         if (steps === 0 && ringWriteIdx === 0) {
-          stepRingBuffer();
+          stepRingBuffer(activeDelayWeight);
         }
 
         const cCtx = compBuf.ctx;
         cCtx.globalCompositeOperation = 'source-over';
         cCtx.fillStyle = '#000000';
         cCtx.fillRect(0, 0, procW, procH);
-        cCtx.drawImage(feedbackStepBuf.canvas, 0, 0);
 
-        if (PARAMS.foregroundClarity > 0.005) {
-          cCtx.globalAlpha = PARAMS.foregroundClarity;
+        // During Delay Phase: full hypnotic delay tail + 65% foreground.
+        // During Inverse Dissolve Phase: delay recedes smoothly and foreground rises to ~90% clarity.
+        cCtx.globalAlpha = 0.25 + 0.75 * activeDelayWeight;
+        cCtx.drawImage(feedbackStepBuf.canvas, 0, 0);
+        cCtx.globalAlpha = 1;
+
+        const dynForeground = PARAMS.foregroundClarity + (0.90 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
+        if (dynForeground > 0.005) {
+          cCtx.globalAlpha = dynForeground;
           cCtx.drawImage(fgBuf.canvas, 0, 0);
           cCtx.globalAlpha = 1;
         }
