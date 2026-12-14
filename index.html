@@ -347,8 +347,6 @@
 
       /* =========================================================================
          RF-READY NO-VPN IMAGE POOLS (DECOUPLED TIMEOUTS & LIGHT PREVIEWS)
-         Deck A -> Pool 1 (Photography: Wikimedia Photo Search + Random + iNaturalist + Picsum)
-         Deck B -> Pool 2 (Art / Archives / Science: NASA Light + Wikimedia Art/Archives + Met/Cleveland/Chicago)
          ========================================================================= */
       const seenUrls = new Set();
 
@@ -405,18 +403,17 @@
         return shuffleArray(out);
       }
 
-      /* --- POOL 1: PHOTOGRAPHY (FAST RF-ACCESSIBLE SOURCES FIRST) --- */
+      /* --- POOL 1: PHOTOGRAPHY --- */
       const WIKI_PHOTO_QUERIES = [
         'street photography', 'architectural photography', 'brutalist architecture',
         'industrial landscape', 'night photography', 'fog landscape', 'desert photography',
-        'abandoned building', 'macro photography', 'analog photography', 'urbaniggers',
+        'abandoned building', 'macro photography', 'analog photography', 'urban twilight',
         'subway station', 'mountain mist', 'ocean waves', 'forest canopy', 'aerial photography'
       ];
 
       async function discoverWikimediaCuratedPhotos() {
-        const topic = WIKI_PHOTO_QUERIES[randInt(0, WIKI_PHOTO_QUERIES.length - 1)].replace('urbaniggers', 'urban twilight');
+        const topic = WIKI_PHOTO_QUERIES[randInt(0, WIKI_PHOTO_QUERIES.length - 1)];
         const offset = randInt(0, 180);
-        // 800px is a standard pre-cached Wikimedia thumbnail bucket -> responds in ~150ms in RF without VPN
         const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent('filetype:bitmap ' + topic)}&gsrnamespace=6&gsrlimit=18&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return extractWikimediaThumbs(data);
@@ -438,7 +435,6 @@
         for (const obs of shuffleArray(results)) {
           const photos = obs && obs.photos;
           if (!Array.isArray(photos) || !photos[0] || !photos[0].url) continue;
-          // Medium (~500px-800px) loads fast and cleanly with anonymous CORS
           const mediumUrl = photos[0].url.replace('square', 'medium').replace(/^http:\/\//i, 'https://');
           out.push(mediumUrl);
         }
@@ -459,7 +455,7 @@
         return out;
       }
 
-      /* --- POOL 2: ART / ARCHIVES / SCIENCE (LIGHT PREVIEWS, RF-ACCESSIBLE FIRST) --- */
+      /* --- POOL 2: ART / ARCHIVES / SCIENCE --- */
       const NASA_TOPICS = [
         'nebula', 'apollo', 'saturn', 'cosmos', 'galaxy', 'jupiter',
         'mars', 'eclipse', 'voyager', 'earth', 'hubble', 'lunar', 'supernova', 'cassini'
@@ -476,7 +472,6 @@
         for (const item of shuffleArray(items)) {
           const links = item && item.links;
           if (!Array.isArray(links)) continue;
-          // Prefer preview/thumb (~100-250KB) over multi-megabyte originals
           let chosen = '';
           for (const lk of links) {
             if (!lk || !lk.href) continue;
@@ -509,7 +504,6 @@
       }
 
       async function discoverMetMuseumArt() {
-        // Met Museum Open Access (small primaryImageSmall ~150-300KB)
         const searchTerms = ['painting', 'print', 'drawing', 'sculpture', 'manuscript', 'armor', 'textile'];
         const term = searchTerms[randInt(0, searchTerms.length - 1)];
         const searchData = await fetchJsonWithTimeout(
@@ -565,7 +559,7 @@
         return out;
       }
 
-      /* --- STRICT CORS IMAGE LOADER WITH DEDICATED BINARY DOWNLOAD TIMEOUT --- */
+      /* --- STRICT CORS IMAGE LOADER --- */
       const corsVerifyCanvas = document.createElement('canvas');
       corsVerifyCanvas.width = 2;
       corsVerifyCanvas.height = 2;
@@ -629,7 +623,27 @@
         });
       }
 
-      /* --- DECK CONTROLLER WITH 6-8s ORGANIC SYNTHESIS MORPHING --- */
+      /* =========================================================================
+         SEQUENTIAL 4-CORNER ANCHOR & CONTINUOUS EDGE-PANNING FRAME WRAPPER
+         Order:
+           0 -> Top-Right    (правый верхний)
+           1 -> Bottom-Right (правый нижний)
+           2 -> Bottom-Left  (левый нижний)
+           3 -> Top-Left     (левый верхний)
+         ========================================================================= */
+      let globalCornerCursor = 0;
+
+      function wrapAnchoredFrame(img, nowMs, panDurationMs) {
+        const corner = globalCornerCursor;
+        globalCornerCursor = (globalCornerCursor + 1) & 3;
+        return {
+          img,
+          corner,
+          bornMs: nowMs,
+          panDurationMs: Math.max(4000, panDurationMs)
+        };
+      }
+
       function createDeck(providers, minHoldMs, maxHoldMs) {
         return {
           providers,
@@ -637,10 +651,10 @@
           queue: [],
           inFlight: 0,
           providerCursor: 0,
-          current: null,
-          prev: null,
+          current: null,   // { img, corner, bornMs, panDurationMs }
+          prev: null,      // { img, corner, bornMs, panDurationMs }
           morphStartMs: 0,
-          morphDurationMs: 7000, // 6-8s organic synthesis morph
+          morphDurationMs: 7000,
           morphProgress: 1,
           lastSwitchMs: 0,
           nextSwitchDelayMs: randInt(minHoldMs, maxHoldMs),
@@ -649,7 +663,6 @@
         };
       }
 
-      // Fast RF-accessible providers placed at index 0 & 1 for sub-second cold start
       const deckA = createDeck(
         [
           discoverWikimediaCuratedPhotos,
@@ -695,9 +708,7 @@
                 if (markUrlSeen(pick)) return pick;
               }
             }
-          } catch (_) {
-            // Silent fallback to next provider
-          }
+          } catch (_) {}
         }
         return null;
       }
@@ -707,19 +718,18 @@
         try {
           const url = await pullCandidateUrl(deck);
           if (!url) return;
-          // Decoupled full download timeout: 9s on cold start, 5.5s once running
           const imgTimeout = deck.current === null ? IMG_COLD_TIMEOUT_MS : IMG_WARM_TIMEOUT_MS;
           const img = await loadCorsImageWithTimeout(url, imgTimeout);
 
           if (!deck.current) {
-            deck.current = img;
+            const now = performance.now();
+            deck.current = wrapAnchoredFrame(img, now, deck.nextSwitchDelayMs + 7000);
             deck.morphProgress = 1;
-            deck.lastSwitchMs = performance.now();
+            deck.lastSwitchMs = now;
           } else {
             deck.queue.push(img);
           }
         } catch (_) {
-          // Silent drop
         } finally {
           deck.inFlight--;
         }
@@ -727,7 +737,6 @@
 
       function maintainDeckQueue(deck) {
         const needed = QUEUE_TARGET - deck.queue.length + (deck.current ? 0 : 1);
-        // Race 3 workers on cold start so the fastest mirror illuminates the screen immediately
         const maxWorkers = deck.current === null ? 3 : 2;
         while (deck.inFlight < maxWorkers && deck.inFlight < needed) {
           pumpDeckWorker(deck);
@@ -735,19 +744,24 @@
       }
 
       function advanceDeckFrame(deck, nowMs) {
-        // Do not interrupt an active morph before at least 85% completion — keeps transitions silky
         if (deck.prev && deck.morphProgress < 0.85) return false;
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
         }
+        const nextImg = deck.queue.shift();
+        const morphDur = randInt(6000, 8000);
+        const nextDelay = morphDur + randInt(1200, 3200);
+        // Pan spans full lifecycle: emergence + hold + lingering outgoing tail (~14-18s)
+        const totalPanSpan = nextDelay + 7000;
+
         deck.prev = deck.current;
-        deck.current = deck.queue.shift();
+        deck.current = wrapAnchoredFrame(nextImg, nowMs, totalPanSpan);
         deck.morphStartMs = nowMs;
-        deck.morphDurationMs = randInt(6000, 8000); // 6.0 - 8.0 seconds organic synthesis
+        deck.morphDurationMs = morphDur;
         deck.morphProgress = 0;
         deck.lastSwitchMs = nowMs;
-        deck.nextSwitchDelayMs = deck.morphDurationMs + randInt(1200, 3200);
+        deck.nextSwitchDelayMs = nextDelay;
         maintainDeckQueue(deck);
         return true;
       }
@@ -892,19 +906,56 @@
       resizeAllBuffers();
 
       /* =========================================================================
-         ORGANIC 6-8s CONTAIN SYNTHESIS (OUTGOING TAIL LINGERS WHILE NEW EMERGES)
+         PROPORTIONAL FULLSCREEN COVER + 4-CORNER ANCHORING + PAN TO HIDDEN EDGE
+         Corner cycle:
+           0: Top-Right    -> start (w - dw, 0)      -> pan to (0, h - dh)
+           1: Bottom-Right -> start (w - dw, h - dh) -> pan to (0, 0)
+           2: Bottom-Left  -> start (0, h - dh)      -> pan to (w - dw, 0)
+           3: Top-Left     -> start (0, 0)           -> pan to (w - dw, h - dh)
          ========================================================================= */
-      function drawContain(ctx, img, w, h, alpha = 1) {
-        if (!img) return;
+      function drawAnchoredCoverPan(ctx, frame, w, h, alpha, nowMs) {
+        if (!frame || !frame.img) return;
+        const img = frame.img;
         const iw = img.naturalWidth || img.width;
         const ih = img.naturalHeight || img.height;
         if (!iw || !ih) return;
 
-        const scale = Math.min(w / iw, h / ih);
+        // Proportional scale that guarantees full screen tiling (dw >= w AND dh >= h)
+        const scale = Math.max(w / iw, h / ih);
         const dw = iw * scale;
         const dh = ih * scale;
-        const dx = (w - dw) * 0.5;
-        const dy = (h - dh) * 0.5;
+
+        const overX = w - dw; // <= 0 when dw > w, 0 when dw === w
+        const overY = h - dh; // <= 0 when dh > h, 0 when dh === h
+
+        let startX = 0, startY = 0, endX = 0, endY = 0;
+        switch (frame.corner & 3) {
+          case 0: // Top-Right (правый верхний)
+            startX = overX; startY = 0;
+            endX = 0;       endY = overY;
+            break;
+          case 1: // Bottom-Right (правый нижний)
+            startX = overX; startY = overY;
+            endX = 0;       endY = 0;
+            break;
+          case 2: // Bottom-Left (левый нижний)
+            startX = 0;     startY = overY;
+            endX = overX;   endY = 0;
+            break;
+          case 3: // Top-Left (левый верхний)
+          default:
+            startX = 0;     startY = 0;
+            endX = overX;   endY = overY;
+            break;
+        }
+
+        const rawP = Math.min(1, Math.max(0, (nowMs - frame.bornMs) / frame.panDurationMs));
+        // Fluid analog glide from t=0 all the way to the unrevealed opposite edge
+        const smoothP = rawP * rawP * (3 - 2 * rawP);
+        const panT = 0.25 * smoothP + 0.75 * rawP;
+
+        const dx = startX + (endX - startX) * panT;
+        const dy = startY + (endY - startY) * panT;
 
         ctx.save();
         ctx.globalAlpha = alpha;
@@ -912,7 +963,7 @@
         ctx.restore();
       }
 
-      // Renders foreground synthesis AND separate lingering echo-tail buffer for 6-8s morph
+      // Renders 6-8s organic synthesis of panning frames + lingering echo-tail buffer
       function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
         const fgCtx = fgTargetBuf.ctx;
         const tailCtx = tailTargetBuf.ctx;
@@ -926,31 +977,25 @@
           deck.morphProgress = rawT;
 
           if (rawT < 1) {
-            // Smooth S-curve emergence for incoming image
             const emerge = rawT * rawT * (3 - 2 * rawT);
-            // Asymmetric long-tail persistence: outgoing image holds body & tail longer (pow 0.62)
             const linger = Math.pow(1 - rawT, 0.62);
-            // Mid-morph harmonic synthesis bloom (screen blend peaks in middle of 6-8s window)
             const synthBloom = Math.sin(rawT * Math.PI);
 
-            // 1. Outgoing image lingers as foundation
-            drawContain(fgCtx, deck.prev, procW, procH, linger);
+            drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, linger, nowMs);
 
-            // 2. Incoming image emerges first via luminous screen synthesis, then solidifies
             if (synthBloom > 0.02) {
               fgCtx.save();
               fgCtx.globalCompositeOperation = 'screen';
-              drawContain(fgCtx, deck.current, procW, procH, synthBloom * 0.65);
+              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, synthBloom * 0.65, nowMs);
               fgCtx.restore();
             }
-            drawContain(fgCtx, deck.current, procW, procH, emerge);
+            drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge, nowMs);
 
-            // 3. Tail buffer keeps feeding the outgoing image's ghost into the 48-frame delay ring!
             const tailPersistence = Math.pow(1 - rawT, 0.42);
-            drawContain(tailCtx, deck.prev, procW, procH, tailPersistence * 0.88);
+            drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.88, nowMs);
             tailCtx.save();
             tailCtx.globalCompositeOperation = 'screen';
-            drawContain(tailCtx, deck.current, procW, procH, emerge * 0.85);
+            drawAnchoredCoverPan(tailCtx, deck.current, procW, procH, emerge * 0.85, nowMs);
             tailCtx.restore();
             return;
           }
@@ -958,8 +1003,8 @@
           deck.morphProgress = 1;
         }
 
-        drawContain(fgCtx, deck.current, procW, procH, 1);
-        drawContain(tailCtx, deck.current, procW, procH, 1);
+        drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, 1, nowMs);
+        drawAnchoredCoverPan(tailCtx, deck.current, procW, procH, 1, nowMs);
       }
 
       function applyHueRotateFallback(ctx, w, h, deg) {
@@ -991,7 +1036,6 @@
         ctx.putImageData(imgData, 0, 0);
       }
 
-      // Soft organic Luma synthesis (smooth feather gradient instead of harsh binary threshold)
       function buildOrganicLumaSynthesis(srcA, srcB, mix, outCtx) {
         outCtx.clearRect(0, 0, procW, procH);
         outCtx.drawImage(srcA, 0, 0);
@@ -1001,14 +1045,14 @@
         mCtx.drawImage(srcB, 0, 0);
 
         const centerThresh = 215 - mix * 175;
-        const feather = 46; // Soft 46-level transition band for organic synthesis of A + B
+        const feather = 46;
         const invFeather = 1 / (feather * 2);
 
         const imgData = mCtx.getImageData(0, 0, procW, procH);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
           const luma = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
-          let w = (luma - (centerThresh - feather)) * invFeather;
+          const w = (luma - (centerThresh - feather)) * invFeather;
           if (w <= 0) {
             d[i + 3] = 0;
           } else if (w < 1) {
@@ -1029,7 +1073,7 @@
       }
 
       const SHOWCASE_MODES = ['motionEcho', 'cleanCrossfade', 'hardLuma'];
-      let currentModeIdx = 0; // Starts with Motion Echo
+      let currentModeIdx = 0;
       let prevModeIdx = 0;
       let modeTransitionStartMs = 0;
       const MODE_TRANSITION_MS = 6500;
@@ -1046,7 +1090,6 @@
         const tB = deckBTailBuf.canvas;
 
         if (modeName === 'motionEcho') {
-          // Two-deck synthesis: Deck A and Deck B weave together with constant harmonic overlap
           const fgCurve = mix * mix * (3 - 2 * mix);
           const overlapGlow = Math.sin(fgCurve * Math.PI) * 0.42;
 
@@ -1067,7 +1110,6 @@
           }
           outFgCtx.globalAlpha = 1;
 
-          // Lingering tails of BOTH decks feed the 48-frame delay buffer simultaneously
           outSeedCtx.globalAlpha = 0.84 * (1 - fgCurve) + 0.24;
           outSeedCtx.drawImage(tB, 0, 0);
           outSeedCtx.globalCompositeOperation = 'screen';
@@ -1226,7 +1268,6 @@
         const hasA = deckA.current !== null;
         const hasB = deckB.current !== null;
 
-        // Strictly #000000 black canvas until first real decoded image arrives
         if (!hasA && !hasB) {
           mainCtx.fillStyle = '#000000';
           mainCtx.fillRect(0, 0, viewW, viewH);
@@ -1234,7 +1275,6 @@
           return;
         }
 
-        // Organic 6-8s Continuous Image Synthesis (never abrupt cuts)
         if (hasA && nowMs - deckA.lastSwitchMs >= deckA.nextSwitchDelayMs) {
           advanceDeckFrame(deckA, nowMs);
         }
@@ -1242,7 +1282,6 @@
           advanceDeckFrame(deckB, nowMs);
         }
 
-        // Bass hit gently initiates next 6-8s synthesis morph if current morph has settled
         if (audioState.kickTrigger) {
           if (lastBassSwitchDeck === 'B' && hasA && nowMs - deckA.lastSwitchMs > 6200) {
             if (advanceDeckFrame(deckA, nowMs)) {
@@ -1255,7 +1294,6 @@
           }
         }
 
-        // Smooth Mix Mode Evolution every 26-36s (6.5s dissolve)
         if (hasA && hasB && nowMs >= nextModeSwitchMs) {
           prevModeIdx = currentModeIdx;
           currentModeIdx = (currentModeIdx + 1) % SHOWCASE_MODES.length;
@@ -1263,11 +1301,9 @@
           nextModeSwitchMs = nowMs + randInt(26000, 36000);
         }
 
-        // Render 6-8s synthesis & lingering tails for both decks
         renderDeckSynthesis(deckA, deckABuf, deckATailBuf, nowMs);
         renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, nowMs);
 
-        // Crossfader oscillates in synthesis zone (0.14 .. 0.86) on ~23s LFO so two decks always co-synthesize
         const elapsedSec = (nowMs - startMs) * 0.001;
         let crossfader = 0.5 + 0.38 * Math.sin(elapsedSec * (TAU / 23.0) - Math.PI * 0.35);
         if (hasA && !hasB) crossfader = 0;
@@ -1313,7 +1349,6 @@
           stepRingBuffer();
         }
 
-        // Composite Feedback Tail + Dry Foreground Synthesis (Foreground Clarity = 65%)
         const cCtx = compBuf.ctx;
         cCtx.globalCompositeOperation = 'source-over';
         cCtx.fillStyle = '#000000';
@@ -1342,7 +1377,7 @@
 
         const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + audioReactive);
 
-        // 1. Pixel Matrix / Smear (29s LFO)
+        // 1. Pixel Matrix / Smear
         const pixelEnv = modDrive * (0.30 + 0.70 * Math.pow(lfo29, 1.5));
         if (pixelEnv > 0.01) {
           const sCtx = smearBuf.ctx;
@@ -1374,7 +1409,7 @@
           cCtx.restore();
         }
 
-        // 2. RGB Split (19s LFO)
+        // 2. RGB Split
         const rgbShift = (0.8 + lfo19 * 3.6) * (0.45 + modDrive * 3.2);
         const pCtx = postBuf.ctx;
         if (rgbShift > 0.35) {
@@ -1419,7 +1454,7 @@
         mainCtx.globalCompositeOperation = 'source-over';
         mainCtx.drawImage(postBuf.canvas, 0, 0, viewW, viewH);
 
-        // 3. 35mm Film Grain (41s LFO)
+        // 3. 35mm Film Grain
         const grainAlpha = 0.065 + lfo41 * 0.075 + modDrive * 0.08;
         grainFrameCursor = (grainFrameCursor + 1) & 3;
         const gTile = grainTiles[grainFrameCursor];
@@ -1436,7 +1471,7 @@
         }
         mainCtx.restore();
 
-        // 4. CRT TV Raster (41s & 19s LFOs)
+        // 4. CRT TV Raster
         const crtAlpha = 0.48 + lfo41 * 0.24 + lfo19 * 0.10;
         mainCtx.save();
         mainCtx.globalCompositeOperation = 'source-over';
