@@ -747,12 +747,7 @@
         return out;
       }
 
-      /* --- STRICT CORS IMAGE LOADER --- */
-      const corsVerifyCanvas = document.createElement('canvas');
-      corsVerifyCanvas.width = 2;
-      corsVerifyCanvas.height = 2;
-      const corsVerifyCtx = corsVerifyCanvas.getContext('2d', { willReadFrequently: true });
-
+      /* --- NON-BLOCKING CORS IMAGE LOADER (ZERO MAIN-THREAD GETIMAGEDATA STALL) --- */
       function loadCorsImageWithTimeout(url, timeoutMs) {
         return new Promise((resolve, reject) => {
           let settled = false;
@@ -779,18 +774,10 @@
             reject(err || new Error('Image load failed'));
           };
 
-          const verifyAndResolve = () => {
+          img.onload = () => {
             if (settled) return;
             if (!img.naturalWidth || !img.naturalHeight) {
               finishError(new Error('Empty dimensions'));
-              return;
-            }
-            try {
-              corsVerifyCtx.clearRect(0, 0, 2, 2);
-              corsVerifyCtx.drawImage(img, 0, 0, 2, 2);
-              corsVerifyCtx.getImageData(0, 0, 1, 1);
-            } catch (secErr) {
-              finishError(secErr);
               return;
             }
             settled = true;
@@ -798,177 +785,200 @@
             resolve(img);
           };
 
-          img.onload = () => {
-            if (typeof img.decode === 'function') {
-              img.decode().then(verifyAndResolve).catch(() => verifyAndResolve());
-            } else {
-              verifyAndResolve();
-            }
-          };
-
           img.onerror = () => finishError(new Error('Network/CORS error'));
           img.src = url;
         });
       }
 
-      /* --- AUTOMATIC ARCHIVAL FRAME / PASSE-PARTOUT / BOOK-MARGIN TRIMMER --- */
+      /* --- OFF-THREAD BITMAP DECODER + 48x48 ARCHIVAL FRAME TRIMMER + VRAM RELEASE --- */
       const trimScanCanvas = document.createElement('canvas');
-      trimScanCanvas.width = 96;
-      trimScanCanvas.height = 96;
+      trimScanCanvas.width = 48;
+      trimScanCanvas.height = 48;
       const trimScanCtx = trimScanCanvas.getContext('2d', { willReadFrequently: true });
 
-      async function prepareBorderlessDrawable(img) {
-        const iw = img.naturalWidth || img.width;
-        const ih = img.naturalHeight || img.height;
-        if (!iw || !ih) throw new Error('Invalid image dimensions');
+      function releaseDrawable(d) {
+        if (d && typeof d.close === 'function') {
+          try { d.close(); } catch (_) {}
+        }
+      }
 
-        const S = 96;
-        trimScanCtx.clearRect(0, 0, S, S);
-        trimScanCtx.drawImage(img, 0, 0, S, S);
-        const data = trimScanCtx.getImageData(0, 0, S, S).data;
+      function releaseAnchoredFrame(frame) {
+        if (frame && frame.img) {
+          releaseDrawable(frame.img);
+          frame.img = null;
+        }
+      }
 
-        function lineStats(side, idx) {
-          const s0 = 13;
-          const s1 = 83;
-          const count = s1 - s0;
-          let sumR = 0, sumG = 0, sumB = 0;
-          for (let k = s0; k < s1; k++) {
-            let px = 0, py = 0;
-            if (side === 0) { px = k; py = idx; }               // top
-            else if (side === 1) { px = k; py = S - 1 - idx; }  // bottom
-            else if (side === 2) { px = idx; py = k; }          // left
-            else { px = S - 1 - idx; py = k; }                  // right
-            const o = (py * S + px) * 4;
-            sumR += data[o];
-            sumG += data[o + 1];
-            sumB += data[o + 2];
-          }
-          const mR = sumR / count;
-          const mG = sumG / count;
-          const mB = sumB / count;
+      async function prepareBorderlessDrawable(img, skipTrim = false) {
+        const origW = img.naturalWidth || img.width;
+        const origH = img.naturalHeight || img.height;
+        if (!origW || !origH) throw new Error('Invalid image dimensions');
 
-          let varSum = 0;
-          for (let k = s0; k < s1; k++) {
-            let px = 0, py = 0;
-            if (side === 0) { px = k; py = idx; }
-            else if (side === 1) { px = k; py = S - 1 - idx; }
-            else if (side === 2) { px = idx; py = k; }
-            else { px = S - 1 - idx; py = k; }
-            const o = (py * S + px) * 4;
-            const dR = data[o] - mR;
-            const dG = data[o + 1] - mG;
-            const dB = data[o + 2] - mB;
-            varSum += (dR * dR + dG * dG + dB * dB) / 3;
-          }
-          return { mR, mG, mB, std: Math.sqrt(varSum / count) };
+        // 1. Decode JPEG/PNG off the main thread in browser worker pool (zero main-thread hitch!)
+        let decoded = img;
+        let ownsDecoded = false;
+        if (typeof window.createImageBitmap === 'function') {
+          decoded = await createImageBitmap(img);
+          ownsDecoded = true;
         }
 
-        function detectSideTrim(side) {
-          const maxScan = 30; // up to 31% per side
-          const ref = lineStats(side, 0);
-          const minCh = Math.min(ref.mR, ref.mG, ref.mB);
-          const maxCh = Math.max(ref.mR, ref.mG, ref.mB);
-          const isPaperOrBar =
-            ref.std < 11.0 ||
-            (minCh > 198 && (maxCh - minCh) < 44 && ref.std < 19.0) ||
-            (maxCh < 26 && ref.std < 15.0);
+        try {
+          let sx = 0, sy = 0, sw = origW, sh = origH;
 
-          if (!isPaperOrBar) {
-            return 2; // 2/96 (~2.1%) subtle edge anti-bleed only
-          }
+          if (!skipTrim) {
+            const S = 48;
+            trimScanCtx.clearRect(0, 0, S, S);
+            trimScanCtx.drawImage(decoded, 0, 0, S, S);
+            const data = trimScanCtx.getImageData(0, 0, S, S).data;
 
-          let trim = 1;
-          for (let i = 1; i < maxScan; i++) {
-            const st = lineStats(side, i);
-            const dist = Math.hypot(st.mR - ref.mR, st.mG - ref.mG, st.mB - ref.mB);
-            if (dist < 24.0 && st.std < 19.0) {
-              trim = i + 1;
-              continue;
-            }
-            // Jump across thin inner rectangular engraving border lines (1..4 px thick)
-            let jumpedLine = false;
-            for (let look = 1; look <= 4; look++) {
-              if (i + look < maxScan) {
-                const after = lineStats(side, i + look);
-                const afterDist = Math.hypot(after.mR - ref.mR, after.mG - ref.mG, after.mB - ref.mB);
-                if (afterDist < 24.0 && after.std < 19.0) {
-                  jumpedLine = true;
-                  break;
+            const lineStats = (side, idx) => {
+              const s0 = 6;
+              const s1 = 42;
+              const count = s1 - s0;
+              let sumR = 0, sumG = 0, sumB = 0;
+              for (let k = s0; k < s1; k++) {
+                let px = 0, py = 0;
+                if (side === 0) { px = k; py = idx; }
+                else if (side === 1) { px = k; py = S - 1 - idx; }
+                else if (side === 2) { px = idx; py = k; }
+                else { px = S - 1 - idx; py = k; }
+                const o = (py * S + px) * 4;
+                sumR += data[o];
+                sumG += data[o + 1];
+                sumB += data[o + 2];
+              }
+              const mR = sumR / count;
+              const mG = sumG / count;
+              const mB = sumB / count;
+
+              let varSum = 0;
+              for (let k = s0; k < s1; k++) {
+                let px = 0, py = 0;
+                if (side === 0) { px = k; py = idx; }
+                else if (side === 1) { px = k; py = S - 1 - idx; }
+                else if (side === 2) { px = idx; py = k; }
+                else { px = S - 1 - idx; py = k; }
+                const o = (py * S + px) * 4;
+                const dR = data[o] - mR;
+                const dG = data[o + 1] - mG;
+                const dB = data[o + 2] - mB;
+                varSum += (dR * dR + dG * dG + dB * dB) / 3;
+              }
+              return { mR, mG, mB, std: Math.sqrt(varSum / count) };
+            };
+
+            const detectSideTrim = (side) => {
+              const maxScan = 15;
+              const ref = lineStats(side, 0);
+              const minCh = Math.min(ref.mR, ref.mG, ref.mB);
+              const maxCh = Math.max(ref.mR, ref.mG, ref.mB);
+              const isPaperOrBar =
+                ref.std < 11.0 ||
+                (minCh > 198 && (maxCh - minCh) < 44 && ref.std < 19.0) ||
+                (maxCh < 26 && ref.std < 15.0);
+
+              if (!isPaperOrBar) return 1;
+
+              let trim = 1;
+              for (let i = 1; i < maxScan; i++) {
+                const st = lineStats(side, i);
+                const dist = Math.hypot(st.mR - ref.mR, st.mG - ref.mG, st.mB - ref.mB);
+                if (dist < 24.0 && st.std < 19.0) {
+                  trim = i + 1;
+                  continue;
                 }
+                let jumpedLine = false;
+                for (let look = 1; look <= 2; look++) {
+                  if (i + look < maxScan) {
+                    const after = lineStats(side, i + look);
+                    const afterDist = Math.hypot(after.mR - ref.mR, after.mG - ref.mG, after.mB - ref.mB);
+                    if (afterDist < 24.0 && after.std < 19.0) {
+                      jumpedLine = true;
+                      break;
+                    }
+                  }
+                }
+                if (jumpedLine) {
+                  trim = i + 1;
+                  continue;
+                }
+                trim = Math.min(maxScan + 2, i + 2);
+                break;
+              }
+              return trim;
+            };
+
+            const tTop = detectSideTrim(0);
+            const tBot = detectSideTrim(1);
+            const tLeft = detectSideTrim(2);
+            const tRight = detectSideTrim(3);
+
+            if (tTop + tBot >= 26 || tLeft + tRight >= 26) {
+              throw new Error('Excessive margin rejected');
+            }
+
+            let whiteCount = 0;
+            let sampleCount = 0;
+            for (let py = tTop + 2; py < S - tBot - 2; py += 2) {
+              for (let px = tLeft + 2; px < S - tRight - 2; px += 2) {
+                const o = (py * S + px) * 4;
+                if (data[o] > 228 && data[o + 1] > 224 && data[o + 2] > 212) whiteCount++;
+                sampleCount++;
               }
             }
-            if (jumpedLine) {
-              trim = i + 1;
-              continue;
+            if (sampleCount > 12 && (whiteCount / sampleCount) > 0.58) {
+              throw new Error('White document page rejected');
             }
-            // Step 3 extra units past the rectangular border edge so zero frame line remains
-            trim = Math.min(maxScan + 3, i + 3);
-            break;
+
+            sx = Math.round((tLeft / S) * origW);
+            sy = Math.round((tTop / S) * origH);
+            sw = Math.max(64, origW - sx - Math.round((tRight / S) * origW));
+            sh = Math.max(64, origH - sy - Math.round((tBot / S) * origH));
           }
-          return trim;
-        }
 
-        const tTop = detectSideTrim(0);
-        const tBot = detectSideTrim(1);
-        const tLeft = detectSideTrim(2);
-        const tRight = detectSideTrim(3);
+          const maxSide = Math.max(sw, sh);
+          const targetScale = maxSide > 1440 ? (1440 / maxSide) : 1;
+          const outW = Math.max(64, Math.round(sw * targetScale));
+          const outH = Math.max(64, Math.round(sh * targetScale));
 
-        // Reject scans that are mostly blank paper with a tiny centered vignette/stamp
-        if (tTop + tBot >= 52 || tLeft + tRight >= 52) {
-          throw new Error('Excessive page margin / small vignette rejected');
-        }
-
-        const sx = Math.round((tLeft / S) * iw);
-        const sy = Math.round((tTop / S) * ih);
-        const sw = Math.max(64, iw - sx - Math.round((tRight / S) * iw));
-        const sh = Math.max(64, ih - sy - Math.round((tBot / S) * ih));
-
-        // Also check center interior: reject pure text pages / diagrams on stark white paper (>58% near-white pixels)
-        let whiteCount = 0;
-        let sampleCount = 0;
-        for (let py = tTop + 4; py < S - tBot - 4; py += 2) {
-          for (let px = tLeft + 4; px < S - tRight - 4; px += 2) {
-            const o = (py * S + px) * 4;
-            if (data[o] > 228 && data[o + 1] > 224 && data[o + 2] > 212) {
-              whiteCount++;
+          if (typeof window.createImageBitmap === 'function') {
+            try {
+              const cropped = await createImageBitmap(decoded, sx, sy, sw, sh, {
+                resizeWidth: outW,
+                resizeHeight: outH,
+                resizeQuality: 'medium'
+              });
+              if (ownsDecoded) releaseDrawable(decoded);
+              return cropped;
+            } catch (_) {
+              try {
+                const cropped = await createImageBitmap(decoded, sx, sy, sw, sh);
+                if (ownsDecoded) releaseDrawable(decoded);
+                return cropped;
+              } catch (_2) {}
             }
-            sampleCount++;
           }
-        }
-        if (sampleCount > 20 && (whiteCount / sampleCount) > 0.58) {
-          throw new Error('Stark white document page rejected');
-        }
 
-        if (typeof window.createImageBitmap === 'function') {
-          try {
-            return await createImageBitmap(img, sx, sy, sw, sh);
-          } catch (_) {}
+          const cropCanvas = document.createElement('canvas');
+          cropCanvas.width = outW;
+          cropCanvas.height = outH;
+          const cCtx = cropCanvas.getContext('2d', { alpha: false });
+          cCtx.drawImage(decoded, sx, sy, sw, sh, 0, 0, outW, outH);
+          if (ownsDecoded) releaseDrawable(decoded);
+          return cropCanvas;
+        } catch (err) {
+          if (ownsDecoded) releaseDrawable(decoded);
+          throw err;
         }
-
-        const cropCanvas = document.createElement('canvas');
-        cropCanvas.width = sw;
-        cropCanvas.height = sh;
-        const cCtx = cropCanvas.getContext('2d', { alpha: false });
-        cCtx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-        return cropCanvas;
       }
 
       /* =========================================================================
-         SEQUENTIAL 4-CORNER ANCHOR & CONTINUOUS EDGE-PANNING FRAME WRAPPER
-         Order:
-           0 -> Top-Right    (правый верхний)
-           1 -> Bottom-Right (правый нижний)
-           2 -> Bottom-Left  (левый нижний)
-           3 -> Top-Left     (левый верхний)
+         UNIFIED MONOTONIC ENGINE CLOCK + SEQUENTIAL 4-CORNER DIAGONAL GLIDE
          ========================================================================= */
+      let engineClockMs = 0;
       let globalCornerCursor = 0;
       let globalTransitionStyleCursor = 0;
 
-      // 4 non-geometric organic transition styles cycling across decks:
-      // 0: 'psychedelicAcid'  -> Multicolor Acid Hue Rainbow Bloom (+140°..-140° dual-layer hue wave)
-      // 1: 'pureDissolve'     -> Silky Pure Cinema Dissolve (clean melting of one canvas into the next)
-      // 2: 'prismaticRgb'     -> Chromatic RGB Time/Color Dispersion (R, G, B channels arrive on staggered waves)
-      // 3: 'solarLiquid'      -> Solarized Negative / Liquid Exclusion Melt
       const TRANSITION_STYLES = ['psychedelicAcid', 'pureDissolve', 'prismaticRgb', 'solarLiquid'];
 
       function wrapAnchoredFrame(img, nowMs, panDurationMs) {
@@ -978,7 +988,7 @@
           img,
           corner,
           bornMs: nowMs,
-          panDurationMs: Math.max(12000, panDurationMs)
+          panDurationMs: Math.max(14000, panDurationMs)
         };
       }
 
@@ -1064,15 +1074,12 @@
           if (!url) return;
           const imgTimeout = deck.current === null ? IMG_COLD_TIMEOUT_MS : IMG_WARM_TIMEOUT_MS;
           const img = await loadCorsImageWithTimeout(url, imgTimeout);
-
-          // Strip any museum passe-partout / book margin / rectangular engraving frame & pre-upload GPU ImageBitmap
-          const drawable = await prepareBorderlessDrawable(img);
+          const drawable = await prepareBorderlessDrawable(img, false);
 
           if (!deck.current) {
-            const now = performance.now();
-            deck.current = wrapAnchoredFrame(drawable, now, deck.nextSwitchDelayMs + 13000);
+            deck.current = wrapAnchoredFrame(drawable, engineClockMs, deck.nextSwitchDelayMs + 14000);
             deck.morphProgress = 1;
-            deck.lastSwitchMs = now;
+            deck.lastSwitchMs = engineClockMs;
           } else {
             deck.queue.push(drawable);
           }
@@ -1084,23 +1091,26 @@
 
       function maintainDeckQueue(deck) {
         const needed = QUEUE_TARGET - deck.queue.length + (deck.current ? 0 : 1);
-        const maxWorkers = deck.current === null ? 3 : 1; // 1 background worker when warm = zero main-thread jank
+        const maxWorkers = deck.current === null ? 3 : 1;
         while (deck.inFlight < maxWorkers && deck.inFlight < needed) {
           pumpDeckWorker(deck);
         }
       }
 
       function advanceDeckFrame(deck, nowMs) {
-        if (deck.prev && deck.morphProgress < 0.92) return false;
+        if (deck.prev && deck.morphProgress < 0.94) return false;
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
         }
+        if (deck.prev) {
+          releaseAnchoredFrame(deck.prev);
+          deck.prev = null;
+        }
         const nextImg = deck.queue.shift();
         const morphDur = randInt(9500, 12500);
         const nextDelay = morphDur + randInt(2500, 4800);
-        // Pan spans full lifecycle + extra cushion so frame NEVER stops moving while still visible
-        const totalPanSpan = nextDelay + morphDur + 3000;
+        const totalPanSpan = nextDelay + morphDur + 3500;
 
         deck.prev = deck.current;
         deck.current = wrapAnchoredFrame(nextImg, nowMs, totalPanSpan);
@@ -1120,8 +1130,8 @@
          ========================================================================= */
       let viewW = 1;
       let viewH = 1;
-      let procW = 640;
-      let procH = 360;
+      let procW = 960;
+      let procH = 540;
 
       function makeBuffer(w, h, alpha = true) {
         const c = document.createElement('canvas');
@@ -1143,6 +1153,7 @@
       const deckBBuf = makeBuffer(procW, procH, true);
       const deckATailBuf = makeBuffer(procW, procH, true);
       const deckBTailBuf = makeBuffer(procW, procH, true);
+      const workCurBuf = makeBuffer(procW, procH, true);
       const prismTmpBuf = makeBuffer(procW, procH, true);
       const fgBuf = makeBuffer(procW, procH, true);
       const seedBuf = makeBuffer(procW, procH, false);
@@ -1184,6 +1195,7 @@
       }
 
       const GRAIN_SIZE = 256;
+      const grainPatterns = [];
       const grainTiles = [];
       for (let t = 0; t < 4; t++) {
         const gb = makeBuffer(GRAIN_SIZE, GRAIN_SIZE, false);
@@ -1202,6 +1214,14 @@
       }
       let grainFrameCursor = 0;
 
+      function rebuildGrainPatterns() {
+        grainPatterns.length = 0;
+        for (let t = 0; t < grainTiles.length; t++) {
+          const pat = mainCtx.createPattern(grainTiles[t], 'repeat');
+          if (pat) grainPatterns.push(pat);
+        }
+      }
+
       function resizeAllBuffers() {
         const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
         viewW = Math.max(2, Math.floor(window.innerWidth * dpr));
@@ -1211,7 +1231,7 @@
         mainCtx.fillStyle = '#000000';
         mainCtx.fillRect(0, 0, viewW, viewH);
 
-        const maxDim = window.innerWidth < 720 ? 640 : 800;
+        const maxDim = window.innerWidth < 720 ? 680 : 960;
         const aspect = viewW / viewH;
         if (aspect >= 1) {
           procW = maxDim;
@@ -1225,12 +1245,12 @@
 
         const alphaSet = new Set([
           deckABuf, deckBBuf, deckATailBuf, deckBTailBuf,
-          prismTmpBuf, fgBuf, prevFgBuf
+          workCurBuf, prismTmpBuf, fgBuf, prevFgBuf
         ]);
         const allProc = [
           ...ringBuffer,
           deckABuf, deckBBuf, deckATailBuf, deckBTailBuf,
-          prismTmpBuf, fgBuf, seedBuf, prevFgBuf, prevSeedBuf,
+          workCurBuf, prismTmpBuf, fgBuf, seedBuf, prevFgBuf, prevSeedBuf,
           chRBuf, chGBuf, chBBuf, chronoBuf, feedbackStepBuf, compBuf, smearBuf, postBuf
         ];
 
@@ -1246,6 +1266,7 @@
         }
 
         rebuildCrtRaster(viewW, viewH);
+        rebuildGrainPatterns();
       }
 
       window.addEventListener('resize', resizeAllBuffers);
@@ -1260,9 +1281,9 @@
       }
 
       /* =========================================================================
-         2X SMALLER-DIMENSION SCALE + 4-CORNER ANCHOR + SUB-PIXEL DIAGONAL GLIDE
+         PURE HARDWARE BILINEAR 2X DIAGONAL GLIDE (NO PER-FRAME FILTER STALLS!)
          ========================================================================= */
-      function drawAnchoredCoverPan(ctx, frame, w, h, alpha, nowMs, extraFilter = 'none') {
+      function drawAnchoredCoverPan(ctx, frame, w, h, alpha, nowMs) {
         if (!frame || !frame.img) return;
         const img = frame.img;
         const iw = img.naturalWidth || img.width;
@@ -1303,29 +1324,36 @@
         const dx = startX + (endX - startX) * panT;
         const dy = startY + (endY - startY) * panT;
 
-        ctx.save();
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
+        const prevAlpha = ctx.globalAlpha;
         ctx.globalAlpha = alpha;
-        if (SUPPORTS_CTX_FILTER && extraFilter !== 'none') {
-          ctx.filter = extraFilter;
-        }
         ctx.drawImage(img, dx, dy, dw, dh);
-        if (SUPPORTS_CTX_FILTER && extraFilter !== 'none') {
-          ctx.filter = 'none';
-        }
-        ctx.restore();
+        ctx.globalAlpha = prevAlpha;
       }
 
-      // Draw RGB-separated prismatic wave directly from full 2x source image (ZERO intermediate procW x procH rectangle edge!)
-      function drawPrismaticWave(targetCtx, frame, w, h, bell, emerge, nowMs) {
+      // GPU-native multicolor tint helper on procW x procH buffer (zero ctx.filter shader recompilation!)
+      function drawTintedLayer(targetCtx, srcCanvas, w, h, alpha, compositeOp, hslColor) {
+        const pCtx = prismTmpBuf.ctx;
+        pCtx.globalCompositeOperation = 'source-over';
+        pCtx.clearRect(0, 0, w, h);
+        pCtx.drawImage(srcCanvas, 0, 0);
+        pCtx.globalCompositeOperation = 'color';
+        pCtx.fillStyle = hslColor;
+        pCtx.fillRect(0, 0, w, h);
+
+        targetCtx.save();
+        targetCtx.globalCompositeOperation = compositeOp;
+        targetCtx.globalAlpha = alpha;
+        targetCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+        targetCtx.restore();
+      }
+
+      function drawPrismaticWave(targetCtx, frame, w, h, bell, nowMs) {
         const pCtx = prismTmpBuf.ctx;
 
-        // Temporal-diagonal Red/Magenta wave (drawn directly via 2x source pan -> fills 100% of w x h with zero border)
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.fillStyle = '#000000';
         pCtx.fillRect(0, 0, w, h);
-        drawAnchoredCoverPan(pCtx, frame, w, h, 1, nowMs + 650);
+        drawAnchoredCoverPan(pCtx, frame, w, h, 1, nowMs + 680);
         pCtx.globalCompositeOperation = 'multiply';
         pCtx.fillStyle = '#ff2266';
         pCtx.fillRect(0, 0, w, h);
@@ -1335,11 +1363,10 @@
         targetCtx.drawImage(prismTmpBuf.canvas, 0, 0);
         targetCtx.restore();
 
-        // Temporal-diagonal Cyan/Blue counter-wave (drawn at 0,0 -> zero shifted rectangle edges!)
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.fillStyle = '#000000';
         pCtx.fillRect(0, 0, w, h);
-        drawAnchoredCoverPan(pCtx, frame, w, h, 1, Math.max(frame.bornMs, nowMs - 650));
+        drawAnchoredCoverPan(pCtx, frame, w, h, 1, Math.max(frame.bornMs, nowMs - 680));
         pCtx.globalCompositeOperation = 'multiply';
         pCtx.fillStyle = '#22ddff';
         pCtx.fillRect(0, 0, w, h);
@@ -1351,7 +1378,7 @@
       }
 
       /* =========================================================================
-         4 ORGANIC BORDERLESS TRANSITION STYLES (NO GEOMETRY, NO RECTANGLES)
+         4 ORGANIC BORDERLESS TRANSITION STYLES (100% GPU BLEND OPS, ZERO JANK)
          ========================================================================= */
       function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
         const fgCtx = fgTargetBuf.ctx;
@@ -1370,84 +1397,71 @@
             const bell = Math.sin(rawT * Math.PI);
             const style = deck.morphStyle;
 
+            const wCtx = workCurBuf.ctx;
+            wCtx.clearRect(0, 0, procW, procH);
+            drawAnchoredCoverPan(wCtx, deck.current, procW, procH, 1, nowMs);
+
             if (style === 'pureDissolve') {
-              // 1. PURE SILKY DISSOLVE: clean cinema cross-melt with full brightness preservation
               const outAlpha = Math.pow(1 - emerge, 0.72);
               drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, outAlpha, nowMs);
-              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge, nowMs);
+              fgCtx.globalAlpha = emerge;
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+              fgCtx.globalAlpha = 1;
             } else if (style === 'psychedelicAcid') {
-              // 2. MULTICOLOR PSYCHEDELIC BLOOM: outgoing & incoming sweep through complementary rainbow hues & saturation
-              const outHue = Math.round(rawT * 155);
-              const inHue = Math.round((1 - rawT) * -165);
-              const sat = Math.round(100 + bell * 165);
-              drawAnchoredCoverPan(
-                fgCtx, deck.prev, procW, procH,
-                Math.pow(1 - emerge, 0.62), nowMs,
-                `hue-rotate(${outHue}deg) saturate(${sat}%)`
-              );
-              if (bell > 0.015) {
-                fgCtx.save();
-                fgCtx.globalCompositeOperation = 'screen';
-                drawAnchoredCoverPan(
-                  fgCtx, deck.current, procW, procH,
-                  bell * 0.78, nowMs,
-                  `hue-rotate(${inHue}deg) saturate(${sat + 50}%)`
-                );
-                fgCtx.restore();
+              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.62), nowMs);
+              if (bell > 0.012) {
+                const hue1 = (rawT * 260 + 35) % 360;
+                const hue2 = (hue1 + 145) % 360;
+                drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, bell * 0.55, 'source-over', `hsl(${hue1.toFixed(1)}, 92%, 56%)`);
+                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, bell * 0.76, 'screen', `hsl(${hue2.toFixed(1)}, 96%, 58%)`);
               }
-              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge * emerge, nowMs);
+              fgCtx.globalAlpha = emerge * emerge;
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+              fgCtx.globalAlpha = 1;
             } else if (style === 'prismaticRgb') {
-              // 3. PRISMATIC CHROMATIC DISPERSION: image splits into flowing multicolor spectral waves before coalescing
               drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.65), nowMs);
-              if (bell > 0.015) {
-                drawPrismaticWave(fgCtx, deck.current, procW, procH, bell, emerge, nowMs);
+              if (bell > 0.012) {
+                drawPrismaticWave(fgCtx, deck.current, procW, procH, bell, nowMs);
               }
-              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge, nowMs);
+              fgCtx.globalAlpha = emerge;
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+              fgCtx.globalAlpha = 1;
             } else {
-              // 4. SOLARIZED LIQUID NEGATIVE MELT: soft psychedelic solarization & color-dodge aura
-              const sat = Math.round(100 + bell * 130);
               drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.60), nowMs);
-              if (bell > 0.015) {
+              if (bell > 0.012) {
+                const solHue = (bell * 210 + 190) % 360;
+                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, bell * 0.74, 'difference', `hsl(${solHue.toFixed(1)}, 90%, 55%)`);
                 fgCtx.save();
-                fgCtx.globalCompositeOperation = 'difference';
-                drawAnchoredCoverPan(
-                  fgCtx, deck.current, procW, procH,
-                  bell * 0.76, nowMs,
-                  `hue-rotate(${Math.round(bell * 110)}deg) saturate(${sat}%)`
-                );
                 fgCtx.globalCompositeOperation = 'exclusion';
-                drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, bell * 0.42, nowMs);
+                fgCtx.globalAlpha = bell * 0.40;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
                 fgCtx.restore();
               }
-              drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, emerge * emerge, nowMs);
+              fgCtx.globalAlpha = emerge * emerge;
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+              fgCtx.globalAlpha = 1;
             }
 
-            // Lingering echo-tail buffer for 48-frame delay ring
             const tailPersistence = Math.pow(1 - rawT, 0.42);
             drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
             tailCtx.save();
             tailCtx.globalCompositeOperation = 'screen';
-            const tailHue = style === 'psychedelicAcid' ? `hue-rotate(${Math.round(bell * 120)}deg) saturate(180%)` : 'none';
-            drawAnchoredCoverPan(tailCtx, deck.current, procW, procH, (0.35 * bell + 0.65 * emerge) * 0.85, nowMs, tailHue);
+            tailCtx.globalAlpha = (0.35 * bell + 0.65 * emerge) * 0.85;
+            tailCtx.drawImage(workCurBuf.canvas, 0, 0);
             tailCtx.restore();
             return;
           }
+          releaseAnchoredFrame(deck.prev);
           deck.prev = null;
           deck.morphProgress = 1;
         }
 
         drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, 1, nowMs);
-        drawAnchoredCoverPan(tailCtx, deck.current, procW, procH, 1, nowMs);
+        tailCtx.drawImage(fgTargetBuf.canvas, 0, 0);
       }
 
       /* =========================================================================
-         GPU-PURE BORDERLESS MASTER MIXER (ZERO CPU PIXEL LOOPS = 60FPS SILK)
-         Alternates between:
-           1. 'psychedelicBloom' -> Multicolor Chrono-RGB + Acid Hue Rainbow Synthesis
-           2. 'pureDissolve'     -> Calm Pure Cinema Dissolve (delay tail recedes)
-           3. 'prismaticAura'    -> Prismatic Color-Dodge / Screen Psychedelia
-           4. 'pureDissolve'     -> Calm Pure Cinema Dissolve
-           5. 'solarizedPhase'   -> Liquid Solarized Negative Melt
+         GPU-PURE BORDERLESS MASTER MIXER (ZERO DYNAMIC FILTER RECOMPILATIONS)
          ========================================================================= */
       const SHOWCASE_MODES = [
         'psychedelicBloom',
@@ -1468,7 +1482,7 @@
       let prevModeIdx = 0;
       let modeTransitionStartMs = 0;
       const MODE_TRANSITION_MS = 10500;
-      let nextModeSwitchMs = performance.now() + randInt(19000, 26000);
+      let nextModeSwitchMs = randInt(19000, 26000);
       let smoothedSubPunch = 0;
 
       function renderMixModePair(modeName, mix, elapsedSec, outFgCtx, outSeedCtx) {
@@ -1484,7 +1498,6 @@
         const bell = Math.sin(mix * Math.PI);
 
         if (modeName === 'pureDissolve') {
-          // Pure calm dissolve of Deck A <-> Deck B without hard edges or heavy echo
           if (1 - sCurve > 0.004) {
             outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.78);
             outFgCtx.drawImage(cA, 0, 0);
@@ -1503,8 +1516,8 @@
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
         } else if (modeName === 'psychedelicBloom') {
-          // Multicolor psychedelic synthesis + rich rainbow echo injection
-          const hueWave = Math.round(Math.sin(elapsedSec * 0.35) * 115);
+          const hue1 = ((elapsedSec * 24) % 360 + 360) % 360;
+          const hue2 = (hue1 + 150) % 360;
           if (1 - sCurve > 0.004) {
             outFgCtx.globalAlpha = 1 - sCurve;
             outFgCtx.drawImage(cA, 0, 0);
@@ -1514,53 +1527,33 @@
             outFgCtx.drawImage(cB, 0, 0);
           }
           if (bell > 0.01) {
-            outFgCtx.save();
-            outFgCtx.globalCompositeOperation = 'screen';
-            outFgCtx.globalAlpha = bell * 0.58;
-            if (SUPPORTS_CTX_FILTER) {
-              outFgCtx.filter = `hue-rotate(${hueWave}deg) saturate(210%)`;
-            }
-            outFgCtx.drawImage(sCurve < 0.5 ? cB : cA, 0, 0);
-            if (SUPPORTS_CTX_FILTER) outFgCtx.filter = 'none';
-            outFgCtx.restore();
+            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.54, 'screen', `hsl(${hue1.toFixed(1)}, 95%, 56%)`);
           }
           outFgCtx.globalAlpha = 1;
 
-          outSeedCtx.save();
-          if (SUPPORTS_CTX_FILTER) {
-            outSeedCtx.filter = `hue-rotate(${-hueWave}deg) saturate(185%)`;
-          }
           outSeedCtx.globalAlpha = 0.85 * (1 - sCurve) + 0.25;
           outSeedCtx.drawImage(tB, 0, 0);
           outSeedCtx.globalCompositeOperation = 'screen';
           outSeedCtx.globalAlpha = 0.85 * sCurve + 0.25;
           outSeedCtx.drawImage(tA, 0, 0);
-          if (SUPPORTS_CTX_FILTER) outSeedCtx.filter = 'none';
-          outSeedCtx.restore();
+          outSeedCtx.globalCompositeOperation = 'color';
+          outSeedCtx.globalAlpha = 0.45;
+          outSeedCtx.fillStyle = `hsl(${hue2.toFixed(1)}, 90%, 55%)`;
+          outSeedCtx.fillRect(0, 0, procW, procH);
+          outSeedCtx.globalCompositeOperation = 'source-over';
+          outSeedCtx.globalAlpha = 1;
         } else if (modeName === 'prismaticAura') {
-          // Liquid color-dodge / screen harmonic psychedelic glow between two canvases
-          const hueA = Math.round(Math.sin(elapsedSec * 0.28) * 85);
-          const hueB = Math.round(Math.cos(elapsedSec * 0.24) * -95);
+          const hueA = ((elapsedSec * 19) % 360 + 360) % 360;
           if (1 - sCurve > 0.004) {
-            outFgCtx.save();
             outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.75);
-            if (SUPPORTS_CTX_FILTER) outFgCtx.filter = `hue-rotate(${Math.round(hueA * bell)}deg) saturate(${Math.round(100 + bell * 90)}%)`;
             outFgCtx.drawImage(cA, 0, 0);
-            outFgCtx.restore();
           }
           if (sCurve > 0.004) {
-            outFgCtx.save();
             outFgCtx.globalAlpha = Math.pow(sCurve, 0.75);
-            if (SUPPORTS_CTX_FILTER) outFgCtx.filter = `hue-rotate(${Math.round(hueB * bell)}deg) saturate(${Math.round(100 + bell * 90)}%)`;
             outFgCtx.drawImage(cB, 0, 0);
-            outFgCtx.restore();
           }
           if (bell > 0.01) {
-            outFgCtx.save();
-            outFgCtx.globalCompositeOperation = 'color-dodge';
-            outFgCtx.globalAlpha = bell * 0.34;
-            outFgCtx.drawImage(sCurve < 0.5 ? cB : cA, 0, 0);
-            outFgCtx.restore();
+            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.36, 'color-dodge', `hsl(${hueA.toFixed(1)}, 92%, 58%)`);
           }
           outFgCtx.globalAlpha = 1;
 
@@ -1572,7 +1565,6 @@
           outSeedCtx.globalCompositeOperation = 'source-over';
           outSeedCtx.globalAlpha = 1;
         } else {
-          // solarizedPhase: Liquid negative / solarized multicolor intersection
           if (1 - sCurve > 0.004) {
             outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.72);
             outFgCtx.drawImage(cA, 0, 0);
@@ -1583,13 +1575,9 @@
           }
           if (bell > 0.01) {
             const challenger = mix < 0.5 ? cB : cA;
-            const solHue = Math.round(Math.sin(elapsedSec * 0.31) * 90);
+            const solHue = ((elapsedSec * 22 + 120) % 360 + 360) % 360;
+            drawTintedLayer(outFgCtx, challenger, procW, procH, bell * 0.72, 'difference', `hsl(${solHue.toFixed(1)}, 88%, 55%)`);
             outFgCtx.save();
-            outFgCtx.globalCompositeOperation = 'difference';
-            outFgCtx.globalAlpha = bell * 0.74;
-            if (SUPPORTS_CTX_FILTER) outFgCtx.filter = `hue-rotate(${solHue}deg) saturate(175%)`;
-            outFgCtx.drawImage(challenger, 0, 0);
-            if (SUPPORTS_CTX_FILTER) outFgCtx.filter = 'none';
             outFgCtx.globalCompositeOperation = 'exclusion';
             outFgCtx.globalAlpha = bell * 0.38;
             outFgCtx.drawImage(challenger, 0, 0);
@@ -1608,8 +1596,10 @@
       }
 
       /* =========================================================================
-         BORDERLESS EXPANDING CHRONO-RGB RING BUFFER (NO SHRINKING RECTANGLE!)
+         BORDERLESS EXPANDING CHRONO-RGB RING BUFFER
          ========================================================================= */
+      const STATIC_FEEDBACK_FILTER = `hue-rotate(${PARAMS.acidHue}deg) saturate(120%)`;
+
       function computeChronoTaps(delayFrames, chronoSpread) {
         const maxTap = Math.min(RING_SIZE - 1, Math.max(1, Math.round(delayFrames)));
         const spread = Math.max(0, Math.round(chronoSpread));
@@ -1620,7 +1610,7 @@
         return [lowTap, midTap, highTap];
       }
 
-      function stepRingBuffer(delayWaveWeight, timeScale, elapsedSec) {
+      function stepRingBuffer(delayWaveWeight, timeScale) {
         const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, PARAMS.chronoRGB);
         const idxR = (ringWriteIdx - tapR + RING_SIZE) % RING_SIZE;
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
@@ -1658,16 +1648,12 @@
         fCtx.fillStyle = '#000000';
         fCtx.fillRect(0, 0, procW, procH);
 
-        // Outward-expanding borderless scale (>= 1.008 so spin rotation NEVER exposes rectangular canvas corners!)
         const spinRad = ((PARAMS.spin * timeScale) * Math.PI) / 180;
         const aspectMax = Math.max(procW / procH, procH / procW);
         const minCoverForSpin = Math.cos(Math.abs(spinRad)) + Math.sin(Math.abs(spinRad)) * aspectMax + 0.016;
-        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + smoothedSubPunch * PARAMS.subZoomPunch * 0.065) * timeScale;
+        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + smoothedSubPunch * PARAMS.subZoomPunch * 0.055) * timeScale;
         const zoomScale = Math.max(minCoverForSpin, Math.min(1.28, rawZoom));
         const dynFeedback = Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
-
-        // Slowly breathing multicolor hue rotation inside feedback loop
-        const breathingHue = PARAMS.acidHue + Math.sin(elapsedSec * 0.21) * 28;
 
         fCtx.save();
         fCtx.translate(procW * 0.5, procH * 0.5);
@@ -1677,7 +1663,7 @@
         fCtx.globalAlpha = dynFeedback;
 
         if (SUPPORTS_CTX_FILTER) {
-          fCtx.filter = `hue-rotate(${breathingHue.toFixed(1)}deg) saturate(122%)`;
+          fCtx.filter = STATIC_FEEDBACK_FILTER;
         }
         fCtx.drawImage(chronoBuf.canvas, 0, 0);
         if (SUPPORTS_CTX_FILTER) {
@@ -1707,33 +1693,36 @@
       }
 
       /* =========================================================================
-         MAIN AUTOPILOT & ULTRA-SMOOTH VSYNC RENDER LOOP (1 STEP PER FRAME)
+         MAIN AUTOPILOT & ZERO-JITTER VSYNC RENDER LOOP
          ========================================================================= */
-      const startMs = performance.now();
-      let lastFrameMs = startMs;
-      let smoothDtMs = 16.67;
-      let virtualClockMs = startMs;
+      let lastRafTimestamp = null;
+      let smoothDtMs = 16.667;
       let lastBassSwitchDeck = 'B';
       let smoothedAudioDrive = 0;
+
+      // Constant fixed overscan padding for RGB Split — NEVER changes size between frames!
+      const FIXED_RGB_PAD = 18;
 
       function renderFrame(nowMs) {
         requestAnimationFrame(renderFrame);
 
-        // Exponentially smoothed frame delta eliminates browser timer jitter & micro-stutters
-        const rawDt = nowMs - lastFrameMs;
-        lastFrameMs = nowMs;
-        const clampedDt = rawDt > 0 && rawDt < 100 ? rawDt : 16.67;
-        smoothDtMs += (clampedDt - smoothDtMs) * 0.12;
-        virtualClockMs += smoothDtMs;
-        const vNow = virtualClockMs;
+        if (lastRafTimestamp === null) {
+          lastRafTimestamp = nowMs;
+        }
+        const rawDt = nowMs - lastRafTimestamp;
+        lastRafTimestamp = nowMs;
+
+        const validDt = (rawDt > 0.5 && rawDt < 120) ? rawDt : smoothDtMs;
+        smoothDtMs += (validDt - smoothDtMs) * 0.08;
+        engineClockMs += validDt;
+        const tNow = engineClockMs;
 
         maintainDeckQueue(deckA);
         maintainDeckQueue(deckB);
         updateAudioAnalysis(nowMs);
 
-        // Liquid slew-limited envelopes (zero sudden jumps)
         const targetPunch = audioState.subPunch;
-        smoothedSubPunch += (targetPunch - smoothedSubPunch) * (targetPunch > smoothedSubPunch ? 0.10 : 0.045);
+        smoothedSubPunch += (targetPunch - smoothedSubPunch) * (targetPunch > smoothedSubPunch ? 0.08 : 0.04);
 
         const rawAudioReactive = (
           audioState.sub * 0.35 +
@@ -1741,7 +1730,7 @@
           audioState.mid * 0.25 +
           audioState.high * 0.20
         ) * PARAMS.audioGlitchAtten;
-        smoothedAudioDrive += (rawAudioReactive - smoothedAudioDrive) * 0.08;
+        smoothedAudioDrive += (rawAudioReactive - smoothedAudioDrive) * 0.07;
 
         const hasA = deckA.current !== null;
         const hasB = deckB.current !== null;
@@ -1752,36 +1741,36 @@
           return;
         }
 
-        if (hasA && vNow - deckA.lastSwitchMs >= deckA.nextSwitchDelayMs) {
-          advanceDeckFrame(deckA, vNow);
+        if (hasA && tNow - deckA.lastSwitchMs >= deckA.nextSwitchDelayMs) {
+          advanceDeckFrame(deckA, tNow);
         }
-        if (hasB && vNow - deckB.lastSwitchMs >= deckB.nextSwitchDelayMs) {
-          advanceDeckFrame(deckB, vNow);
+        if (hasB && tNow - deckB.lastSwitchMs >= deckB.nextSwitchDelayMs) {
+          advanceDeckFrame(deckB, tNow);
         }
 
         if (audioState.kickTrigger) {
-          if (lastBassSwitchDeck === 'B' && hasA && vNow - deckA.lastSwitchMs > 9500) {
-            if (advanceDeckFrame(deckA, vNow)) {
+          if (lastBassSwitchDeck === 'B' && hasA && tNow - deckA.lastSwitchMs > 9500) {
+            if (advanceDeckFrame(deckA, tNow)) {
               lastBassSwitchDeck = 'A';
             }
-          } else if (hasB && vNow - deckB.lastSwitchMs > 9500) {
-            if (advanceDeckFrame(deckB, vNow)) {
+          } else if (hasB && tNow - deckB.lastSwitchMs > 9500) {
+            if (advanceDeckFrame(deckB, tNow)) {
               lastBassSwitchDeck = 'B';
             }
           }
         }
 
-        if (hasA && hasB && vNow >= nextModeSwitchMs) {
+        if (hasA && hasB && tNow >= nextModeSwitchMs) {
           prevModeIdx = currentModeIdx;
           currentModeIdx = (currentModeIdx + 1) % SHOWCASE_MODES.length;
-          modeTransitionStartMs = vNow;
-          nextModeSwitchMs = vNow + randInt(19000, 26000);
+          modeTransitionStartMs = tNow;
+          nextModeSwitchMs = tNow + randInt(19000, 26000);
         }
 
-        renderDeckSynthesis(deckA, deckABuf, deckATailBuf, vNow);
-        renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, vNow);
+        renderDeckSynthesis(deckA, deckABuf, deckATailBuf, tNow);
+        renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, tNow);
 
-        const elapsedSec = (vNow - startMs) * 0.001;
+        const elapsedSec = tNow * 0.001;
         let crossfader = 0.5 + 0.42 * Math.sin(elapsedSec * (TAU / 34.0) - Math.PI * 0.35);
         if (hasA && !hasB) crossfader = 0;
         else if (!hasA && hasB) crossfader = 1;
@@ -1792,7 +1781,7 @@
         let activeDelayWeight = MODE_DELAY_WEIGHT[currentModeName] ?? 1.0;
 
         if (prevModeIdx !== currentModeIdx) {
-          const rawBlend = Math.min(1, Math.max(0, (vNow - modeTransitionStartMs) / MODE_TRANSITION_MS));
+          const rawBlend = Math.min(1, Math.max(0, (tNow - modeTransitionStartMs) / MODE_TRANSITION_MS));
           const blendT = quinticSmooth(rawBlend);
           const prevModeName = SHOWCASE_MODES[prevModeIdx];
           const prevWeight = MODE_DELAY_WEIGHT[prevModeName] ?? 1.0;
@@ -1819,9 +1808,8 @@
           }
         }
 
-        // Strictly ONE ring-buffer step per VSync frame scaled by smoothDtMs (zero 0/2-step cadence judder!)
-        const timeScale = Math.max(0.5, Math.min(1.6, smoothDtMs / STEP_MS));
-        stepRingBuffer(activeDelayWeight, timeScale, elapsedSec);
+        const timeScale = Math.max(0.4, Math.min(1.6, smoothDtMs / STEP_MS));
+        stepRingBuffer(activeDelayWeight, timeScale);
 
         const cCtx = compBuf.ctx;
         cCtx.globalCompositeOperation = 'source-over';
@@ -1840,7 +1828,7 @@
         }
 
         /* =====================================================================
-           BORDERLESS ORGANIC POST-PROCESSING (NO PIXEL SQUARES, NO BLACK BARS)
+           CONSTANT-SCALE POST-PROCESSING (ZERO INTEGER SCALE SNAPPING!)
            ===================================================================== */
         const lfo19 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 19.0));
         const lfo29 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 29.0) + 1.4);
@@ -1848,86 +1836,75 @@
 
         const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive);
 
-        // 1. Liquid Analog Motion Trail / Smear (smooth interpolation only — NO blocky pixel mosaic squares!)
+        // 1. Liquid Analog Motion Trail / Smear
         const smearEnv = modDrive * (0.28 + 0.72 * Math.pow(lfo29, 1.4));
         if (smearEnv > 0.01) {
           const sCtx = smearBuf.ctx;
-          const driftX = Math.sin(elapsedSec * 0.55) * (1.5 + smearEnv * 5.5);
-          const driftY = Math.cos(elapsedSec * 0.42) * (1.0 + smearEnv * 3.5);
+          const driftX = Math.sin(elapsedSec * 0.45) * (1.2 + smearEnv * 4.5);
+          const driftY = Math.cos(elapsedSec * 0.36) * (0.9 + smearEnv * 3.0);
           const overscan = 1.055;
           const sw = procW * overscan;
           const sh = procH * overscan;
 
           sCtx.save();
           sCtx.globalAlpha = 0.82;
-          sCtx.drawImage(smearBuf.canvas, (procW - sw) * 0.5 + driftX * 0.35, (procH - sh) * 0.5 + driftY * 0.35, sw, sh);
+          sCtx.drawImage(smearBuf.canvas, (procW - sw) * 0.5 + driftX * 0.30, (procH - sh) * 0.5 + driftY * 0.30, sw, sh);
           sCtx.globalAlpha = 0.28;
           sCtx.drawImage(compBuf.canvas, 0, 0);
           sCtx.restore();
 
           cCtx.save();
           cCtx.globalCompositeOperation = 'screen';
-          cCtx.globalAlpha = Math.min(0.36, smearEnv * 0.72);
-          if (SUPPORTS_CTX_FILTER) {
-            cCtx.filter = `hue-rotate(${Math.round(Math.sin(elapsedSec * 0.3) * 45)}deg)`;
-          }
+          cCtx.globalAlpha = Math.min(0.32, smearEnv * 0.65);
           cCtx.drawImage(smearBuf.canvas, 0, 0);
-          if (SUPPORTS_CTX_FILTER) cCtx.filter = 'none';
           cCtx.restore();
         }
 
-        // 2. Borderless Chromatic RGB Split (with overscan so edges never reveal shifted rectangular borders!)
-        const rgbShift = (0.7 + lfo19 * 3.2) * (0.42 + modDrive * 2.6);
+        // 2. Constant-Overscan Chromatic RGB Split (FIXED_RGB_PAD never snaps!)
+        const rgbShift = (0.6 + lfo19 * 2.8) * (0.40 + modDrive * 2.2);
+        const sx = rgbShift * Math.cos(elapsedSec * 0.30);
+        const sy = rgbShift * 0.45 * Math.sin(elapsedSec * 0.25);
+        const ow = procW + FIXED_RGB_PAD * 2;
+        const oh = procH + FIXED_RGB_PAD * 2;
         const pCtx = postBuf.ctx;
-        if (rgbShift > 0.35) {
-          const sx = rgbShift * Math.cos(elapsedSec * 0.32);
-          const sy = rgbShift * 0.45 * Math.sin(elapsedSec * 0.27);
-          const pad = Math.ceil(Math.abs(sx) + Math.abs(sy)) + 3;
-          const ow = procW + pad * 2;
-          const oh = procH + pad * 2;
 
-          chRBuf.ctx.globalCompositeOperation = 'source-over';
-          chRBuf.ctx.drawImage(compBuf.canvas, -pad + sx, -pad + sy, ow, oh);
-          chRBuf.ctx.globalCompositeOperation = 'multiply';
-          chRBuf.ctx.fillStyle = '#ff0000';
-          chRBuf.ctx.fillRect(0, 0, procW, procH);
+        chRBuf.ctx.globalCompositeOperation = 'source-over';
+        chRBuf.ctx.drawImage(compBuf.canvas, -FIXED_RGB_PAD + sx, -FIXED_RGB_PAD + sy, ow, oh);
+        chRBuf.ctx.globalCompositeOperation = 'multiply';
+        chRBuf.ctx.fillStyle = '#ff0000';
+        chRBuf.ctx.fillRect(0, 0, procW, procH);
 
-          chGBuf.ctx.globalCompositeOperation = 'source-over';
-          chGBuf.ctx.drawImage(compBuf.canvas, -pad, -pad, ow, oh);
-          chGBuf.ctx.globalCompositeOperation = 'multiply';
-          chGBuf.ctx.fillStyle = '#00ff00';
-          chGBuf.ctx.fillRect(0, 0, procW, procH);
+        chGBuf.ctx.globalCompositeOperation = 'source-over';
+        chGBuf.ctx.drawImage(compBuf.canvas, -FIXED_RGB_PAD, -FIXED_RGB_PAD, ow, oh);
+        chGBuf.ctx.globalCompositeOperation = 'multiply';
+        chGBuf.ctx.fillStyle = '#00ff00';
+        chGBuf.ctx.fillRect(0, 0, procW, procH);
 
-          chBBuf.ctx.globalCompositeOperation = 'source-over';
-          chBBuf.ctx.drawImage(compBuf.canvas, -pad - sx, -pad - sy, ow, oh);
-          chBBuf.ctx.globalCompositeOperation = 'multiply';
-          chBBuf.ctx.fillStyle = '#0000ff';
-          chBBuf.ctx.fillRect(0, 0, procW, procH);
+        chBBuf.ctx.globalCompositeOperation = 'source-over';
+        chBBuf.ctx.drawImage(compBuf.canvas, -FIXED_RGB_PAD - sx, -FIXED_RGB_PAD - sy, ow, oh);
+        chBBuf.ctx.globalCompositeOperation = 'multiply';
+        chBBuf.ctx.fillStyle = '#0000ff';
+        chBBuf.ctx.fillRect(0, 0, procW, procH);
 
-          pCtx.globalCompositeOperation = 'source-over';
-          pCtx.fillStyle = '#000000';
-          pCtx.fillRect(0, 0, procW, procH);
-          pCtx.globalCompositeOperation = 'lighter';
-          pCtx.drawImage(chRBuf.canvas, 0, 0);
-          pCtx.drawImage(chGBuf.canvas, 0, 0);
-          pCtx.drawImage(chBBuf.canvas, 0, 0);
-          pCtx.globalCompositeOperation = 'source-over';
-        } else {
-          pCtx.globalCompositeOperation = 'source-over';
-          pCtx.drawImage(compBuf.canvas, 0, 0);
-        }
+        pCtx.globalCompositeOperation = 'source-over';
+        pCtx.fillStyle = '#000000';
+        pCtx.fillRect(0, 0, procW, procH);
+        pCtx.globalCompositeOperation = 'lighter';
+        pCtx.drawImage(chRBuf.canvas, 0, 0);
+        pCtx.drawImage(chGBuf.canvas, 0, 0);
+        pCtx.drawImage(chBBuf.canvas, 0, 0);
+        pCtx.globalCompositeOperation = 'source-over';
 
         mainCtx.globalCompositeOperation = 'source-over';
         mainCtx.drawImage(postBuf.canvas, 0, 0, viewW, viewH);
 
-        // 3. 35mm Analog Film Grain (single seamless full-canvas pattern fill — zero tile seams)
-        const grainAlpha = 0.055 + lfo41 * 0.065 + modDrive * 0.07;
-        grainFrameCursor = (grainFrameCursor + 1) & 3;
-        const gTile = grainTiles[grainFrameCursor];
-        const ox = randInt(0, GRAIN_SIZE - 1);
-        const oy = randInt(0, GRAIN_SIZE - 1);
-        const pat = mainCtx.createPattern(gTile, 'repeat');
-        if (pat) {
+        // 3. 35mm Analog Film Grain (cached CanvasPatterns)
+        if (grainPatterns.length > 0) {
+          const grainAlpha = 0.055 + lfo41 * 0.065 + modDrive * 0.07;
+          grainFrameCursor = (grainFrameCursor + 1) % grainPatterns.length;
+          const pat = grainPatterns[grainFrameCursor];
+          const ox = randInt(0, GRAIN_SIZE - 1);
+          const oy = randInt(0, GRAIN_SIZE - 1);
           mainCtx.save();
           mainCtx.globalCompositeOperation = 'overlay';
           mainCtx.globalAlpha = Math.min(0.20, grainAlpha);
