@@ -145,8 +145,25 @@
 
 
       /* =========================================================================
-         NON-BLOCKING GOATCOUNTER EVENT HELPER (SAFE WITHOUT VPN / WITH ADBLOCK)
+         GOATCOUNTER PAGEVIEW + EVENT TRACKER (WITH SAFARI / CDN PIXEL FALLBACK)
          ========================================================================= */
+      const GC_ENDPOINT = 'https://gazonbalon.goatcounter.com/count';
+
+      function sendGcPixel(pathStr, titleStr, isEvent) {
+        try {
+          const params = new URLSearchParams({
+            p: pathStr,
+            t: titleStr || document.title || 'gazonbalon',
+            r: document.referrer || '',
+            rnd: Math.random().toString(36).slice(2, 10)
+          });
+          if (isEvent) params.set('e', 'true');
+          const img = new Image();
+          img.referrerPolicy = 'no-referrer-when-downgrade';
+          img.src = `${GC_ENDPOINT}?${params.toString()}`;
+        } catch (_) {}
+      }
+
       function trackEvent(eventPath, eventTitle) {
         try {
           if (window.goatcounter && typeof window.goatcounter.count === 'function') {
@@ -155,9 +172,20 @@
               title: eventTitle || eventPath,
               event: true
             });
+          } else {
+            sendGcPixel(eventPath, eventTitle || eventPath, true);
           }
         } catch (_) {}
       }
+
+      // Automatic fallback pageview: if gc.zgo.at/count.js is blocked by iOS Safari ITP or AdBlock,
+      // send a standard cookieless pageview pixel after 2.5s (zero double-counting if count.js loaded)
+      setTimeout(() => {
+        if (!window.goatcounter || typeof window.goatcounter.count !== 'function') {
+          const cleanPath = window.location.pathname || '/';
+          sendGcPixel(cleanPath, document.title, false);
+        }
+      }, 2500);
 
       const btnBandcamp = document.getElementById('btn-bandcamp');
       if (btnBandcamp) {
