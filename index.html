@@ -979,7 +979,8 @@
       let globalCornerCursor = 0;
       let globalTransitionStyleCursor = 0;
 
-      const TRANSITION_STYLES = ['psychedelicAcid', 'pureDissolve', 'prismaticRgb', 'solarLiquid'];
+      // 5 ADSR chemical/optical emergence styles (every incoming frame develops smoothly from 0 -> ghostly color/negative -> true positive!)
+      const TRANSITION_STYLES = ['cyanotypeDevelop', 'inverseNegative', 'psychedelicAcid', 'prismaticRgb', 'amberHalide'];
 
       function wrapAnchoredFrame(img, nowMs, panDurationMs) {
         const corner = globalCornerCursor;
@@ -1077,8 +1078,12 @@
           const drawable = await prepareBorderlessDrawable(img, false);
 
           if (!deck.current) {
-            deck.current = wrapAnchoredFrame(drawable, engineClockMs, deck.nextSwitchDelayMs + 14000);
-            deck.morphProgress = 1;
+            deck.current = wrapAnchoredFrame(drawable, engineClockMs, deck.nextSwitchDelayMs + 15000);
+            deck.morphStyle = TRANSITION_STYLES[globalTransitionStyleCursor % TRANSITION_STYLES.length];
+            globalTransitionStyleCursor++;
+            deck.morphStartMs = engineClockMs;
+            deck.morphDurationMs = 6800; // Smooth ADSR cold-start emergence from pure black (never pops in!)
+            deck.morphProgress = 0;
             deck.lastSwitchMs = engineClockMs;
           } else {
             deck.queue.push(drawable);
@@ -1098,7 +1103,7 @@
       }
 
       function advanceDeckFrame(deck, nowMs) {
-        if (deck.prev && deck.morphProgress < 0.94) return false;
+        if (deck.morphProgress < 0.94) return false;
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
@@ -1380,6 +1385,23 @@
       /* =========================================================================
          4 ORGANIC BORDERLESS TRANSITION STYLES (100% GPU BLEND OPS, ZERO JANK)
          ========================================================================= */
+      // ADSR Envelope helper:
+      // - totalAttack(t): 0 -> 1 smooth master gain across full emergence so t=0 is ALWAYS 0.000 opacity (zero sudden pop!)
+      // - preGhostEnv(t): smooth Attack-Decay bell peaking around t=0.34 (chemical cyan/negative/acid pre-manifestation)
+      // - trueBodyEnv(t): smooth Sustain-Resolve curve rising softly after pre-ghost to lock into full natural clarity at t=1.0
+      function evalAdsrStages(rawT) {
+        const masterAttack = quinticSmooth(Math.min(1, rawT / 0.58));
+        const preWave = Math.sin(Math.pow(rawT, 0.82) * Math.PI);
+        const preGhost = masterAttack * preWave;
+        const trueBody = quinticSmooth(Math.max(0, (rawT - 0.14) / 0.86));
+        return { masterAttack, preGhost, trueBody };
+      }
+
+      /* =========================================================================
+         5 ADSR DARKROOM / SYNTH EMERGENCE STYLES (ZERO HARD POPS, ZERO JANK)
+         Works both on cold-start (deck.prev === null, emerging from black)
+         and on image-to-image transitions (deck.prev !== null)!
+         ========================================================================= */
       function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
         const fgCtx = fgTargetBuf.ctx;
         const tailCtx = tailTargetBuf.ctx;
@@ -1388,71 +1410,149 @@
 
         if (!deck.current) return;
 
-        if (deck.prev && deck.morphDurationMs > 1) {
+        if (deck.morphProgress < 1 && deck.morphDurationMs > 1) {
           const rawT = Math.min(1, Math.max(0, (nowMs - deck.morphStartMs) / deck.morphDurationMs));
           deck.morphProgress = rawT;
 
           if (rawT < 1) {
-            const emerge = quinticSmooth(rawT);
-            const bell = Math.sin(rawT * Math.PI);
-            const style = deck.morphStyle;
+            const { masterAttack, preGhost, trueBody } = evalAdsrStages(rawT);
+            const style = deck.morphStyle || 'cyanotypeDevelop';
+            const hasPrev = Boolean(deck.prev);
 
+            // Rasterize incoming 2x frame ONCE into workCurBuf (procW x procH)
             const wCtx = workCurBuf.ctx;
             wCtx.clearRect(0, 0, procW, procH);
             drawAnchoredCoverPan(wCtx, deck.current, procW, procH, 1, nowMs);
 
-            if (style === 'pureDissolve') {
-              const outAlpha = Math.pow(1 - emerge, 0.72);
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, outAlpha, nowMs);
-              fgCtx.globalAlpha = emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
-            } else if (style === 'psychedelicAcid') {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.62), nowMs);
-              if (bell > 0.012) {
-                const hue1 = (rawT * 260 + 35) % 360;
-                const hue2 = (hue1 + 145) % 360;
-                drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, bell * 0.55, 'source-over', `hsl(${hue1.toFixed(1)}, 92%, 56%)`);
-                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, bell * 0.76, 'screen', `hsl(${hue2.toFixed(1)}, 96%, 58%)`);
+            // Outgoing Release stage (smooth analog decay, never drops abruptly)
+            if (hasPrev) {
+              const releaseAlpha = Math.pow(1 - quinticSmooth(rawT), 0.66);
+              if (releaseAlpha > 0.003) {
+                drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, releaseAlpha, nowMs);
               }
-              fgCtx.globalAlpha = emerge * emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
-            } else if (style === 'prismaticRgb') {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.65), nowMs);
-              if (bell > 0.012) {
-                drawPrismaticWave(fgCtx, deck.current, procW, procH, bell, nowMs);
-              }
-              fgCtx.globalAlpha = emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
-            } else {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.60), nowMs);
-              if (bell > 0.012) {
-                const solHue = (bell * 210 + 190) % 360;
-                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, bell * 0.74, 'difference', `hsl(${solHue.toFixed(1)}, 90%, 55%)`);
-                fgCtx.save();
-                fgCtx.globalCompositeOperation = 'exclusion';
-                fgCtx.globalAlpha = bell * 0.40;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.restore();
-              }
-              fgCtx.globalAlpha = emerge * emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
             }
 
-            const tailPersistence = Math.pow(1 - rawT, 0.42);
-            drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
+            if (style === 'cyanotypeDevelop') {
+              // 1. CYANOTYPE ADSR DEVELOP: emerges from darkness as deep electric-cyan silver shadow, then warms into full color
+              if (preGhost > 0.006) {
+                const pCtx = prismTmpBuf.ctx;
+                pCtx.globalCompositeOperation = 'source-over';
+                pCtx.fillStyle = '#000000';
+                pCtx.fillRect(0, 0, procW, procH);
+                pCtx.drawImage(workCurBuf.canvas, 0, 0);
+                pCtx.globalCompositeOperation = 'multiply';
+                pCtx.fillStyle = '#00e8ff';
+                pCtx.fillRect(0, 0, procW, procH);
+
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'screen';
+                fgCtx.globalAlpha = preGhost * 0.88;
+                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                fgCtx.restore();
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else if (style === 'inverseNegative') {
+              // 2. INVERSE NEGATIVE ADSR DEVELOP: manifests first as ghostly inverted negative / phase cancellation, then flips into positive
+              if (preGhost > 0.006) {
+                if (hasPrev) {
+                  drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.80, 'difference', 'hsl(192, 92%, 58%)');
+                  fgCtx.save();
+                  fgCtx.globalCompositeOperation = 'exclusion';
+                  fgCtx.globalAlpha = preGhost * 0.45;
+                  fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                  fgCtx.restore();
+                } else {
+                  // Cold start from black: create true optical negative against deep cyan-indigo base
+                  const pCtx = prismTmpBuf.ctx;
+                  pCtx.globalCompositeOperation = 'source-over';
+                  pCtx.fillStyle = '#18a8c8';
+                  pCtx.fillRect(0, 0, procW, procH);
+                  pCtx.globalCompositeOperation = 'difference';
+                  pCtx.drawImage(workCurBuf.canvas, 0, 0);
+
+                  fgCtx.save();
+                  fgCtx.globalCompositeOperation = 'screen';
+                  fgCtx.globalAlpha = preGhost * 0.82;
+                  fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                  fgCtx.restore();
+                }
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody * trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else if (style === 'psychedelicAcid') {
+              // 3. MULTICOLOR ACID ADSR DEVELOP: sweeps smoothly through dual-hue phosphorescent spectrum
+              if (preGhost > 0.006) {
+                const hue1 = (rawT * 240 + 175) % 360;
+                const hue2 = (hue1 + 135) % 360;
+                if (hasPrev) {
+                  drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, preGhost * 0.48, 'source-over', `hsl(${hue1.toFixed(1)}, 92%, 55%)`);
+                }
+                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.82, 'screen', `hsl(${hue2.toFixed(1)}, 96%, 58%)`);
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else if (style === 'prismaticRgb') {
+              // 4. PRISMATIC RGB DISPERSION ADSR: staggered cyan & ruby time-waves coalesce into sharp image
+              if (preGhost > 0.006) {
+                drawPrismaticWave(fgCtx, deck.current, procW, procH, preGhost, nowMs);
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else {
+              // 5. AMBER-VIOLET HALIDE DEVELOP: darkroom warm halide glow developing into full spectrum
+              if (preGhost > 0.006) {
+                const pCtx = prismTmpBuf.ctx;
+                pCtx.globalCompositeOperation = 'source-over';
+                pCtx.fillStyle = '#000000';
+                pCtx.fillRect(0, 0, procW, procH);
+                pCtx.drawImage(workCurBuf.canvas, 0, 0);
+                pCtx.globalCompositeOperation = 'multiply';
+                pCtx.fillStyle = rawT < 0.45 ? '#d948ff' : '#ff9d2e';
+                pCtx.fillRect(0, 0, procW, procH);
+
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'screen';
+                fgCtx.globalAlpha = preGhost * 0.84;
+                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                fgCtx.restore();
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            }
+
+            // Echo-tail buffer also follows smooth ADSR attack (never injects a hard frame into the delay ring!)
+            if (hasPrev) {
+              const tailPersistence = Math.pow(1 - rawT, 0.44);
+              drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
+            }
             tailCtx.save();
             tailCtx.globalCompositeOperation = 'screen';
-            tailCtx.globalAlpha = (0.35 * bell + 0.65 * emerge) * 0.85;
+            tailCtx.globalAlpha = masterAttack * (0.35 * preGhost + 0.65 * trueBody) * 0.88;
             tailCtx.drawImage(workCurBuf.canvas, 0, 0);
             tailCtx.restore();
             return;
           }
-          releaseAnchoredFrame(deck.prev);
-          deck.prev = null;
+
+          if (deck.prev) {
+            releaseAnchoredFrame(deck.prev);
+            deck.prev = null;
+          }
           deck.morphProgress = 1;
         }
 
@@ -1472,10 +1572,10 @@
       ];
 
       const MODE_DELAY_WEIGHT = {
-        psychedelicBloom: 1.00,
-        pureDissolve: 0.16,
-        prismaticAura: 0.88,
-        solarizedPhase: 0.48
+        psychedelicBloom: 0.92,
+        pureDissolve: 0.22,
+        prismaticAura: 0.84,
+        solarizedPhase: 0.52
       };
 
       let currentModeIdx = 0;
@@ -1484,6 +1584,62 @@
       const MODE_TRANSITION_MS = 10500;
       let nextModeSwitchMs = randInt(19000, 26000);
       let smoothedSubPunch = 0;
+
+      /* =========================================================================
+         PERIODIC ~40s VIDEO FEEDBACK SWELL ENGINE (4 DISTINCT COLOR CHARACTERS)
+         Triggers every ~36-45 seconds, smooth 13-16s ADSR wave (Attack -> Sustain -> Release),
+         boosting feedback up to ~97% and coloring the delay tail differently each time:
+           0: 'cyanPhosphor'   -> Electric Cyan / Turqoise analog tape echo
+           1: 'invertedSolar'  -> Phase-inverted negative / exclusion feedback bloom
+           2: 'violetAcid'     -> Deep Violet-Magenta psychedelicdub swell
+           3: 'emeraldGold'    -> Warm Emerald-Amber phosphor trail
+         ========================================================================= */
+      const SWELL_FLAVORS = [
+        { name: 'cyanPhosphor',  r: '#005577', g: '#00eeff', b: '#22ffff', tint: 'hsl(187, 96%, 54%)', invert: false },
+        { name: 'invertedSolar', r: '#ff2277', g: '#11ddff', b: '#9933ff', tint: 'hsl(205, 92%, 58%)', invert: true  },
+        { name: 'violetAcid',    r: '#cc11ff', g: '#2255ff', b: '#ff33aa', tint: 'hsl(288, 94%, 58%)', invert: false },
+        { name: 'emeraldGold',   r: '#ffaa11', g: '#00ffaa', b: '#118866', tint: 'hsl(158, 92%, 52%)', invert: false }
+      ];
+
+      const feedbackSwell = {
+        active: false,
+        startMs: 0,
+        durationMs: 14500,
+        nextTriggerMs: 24000, // First swell arrives ~24s in, then every ~37-44s!
+        flavorIdx: 0,
+        env: 0
+      };
+
+      function updateFeedbackSwell(tNow) {
+        if (!feedbackSwell.active) {
+          if (tNow >= feedbackSwell.nextTriggerMs) {
+            feedbackSwell.active = true;
+            feedbackSwell.startMs = tNow;
+            feedbackSwell.durationMs = randInt(13000, 16500);
+            feedbackSwell.env = 0;
+          } else {
+            feedbackSwell.env = 0;
+            return;
+          }
+        }
+
+        const p = (tNow - feedbackSwell.startMs) / feedbackSwell.durationMs;
+        if (p >= 1) {
+          feedbackSwell.active = false;
+          feedbackSwell.env = 0;
+          feedbackSwell.flavorIdx = (feedbackSwell.flavorIdx + 1) % SWELL_FLAVORS.length;
+          // Next feedback swell ~37-44 seconds from start/cycle (~40s cadence)
+          feedbackSwell.nextTriggerMs = tNow + randInt(25000, 32000);
+          return;
+        }
+
+        // Smooth asymmetric ADSR swell curve: 32% silky Attack -> rich floating peak -> 68% long liquid Release
+        if (p < 0.32) {
+          feedbackSwell.env = quinticSmooth(p / 0.32);
+        } else {
+          feedbackSwell.env = quinticSmooth(1 - (p - 0.32) / 0.68);
+        }
+      }
 
       function renderMixModePair(modeName, mix, elapsedSec, outFgCtx, outSeedCtx) {
         outFgCtx.clearRect(0, 0, procW, procH);
@@ -1596,7 +1752,7 @@
       }
 
       /* =========================================================================
-         BORDERLESS EXPANDING CHRONO-RGB RING BUFFER
+         BORDERLESS EXPANDING CHRONO-RGB RING BUFFER (WITH ~40s COLORED SWELLS)
          ========================================================================= */
       const STATIC_FEEDBACK_FILTER = `hue-rotate(${PARAMS.acidHue}deg) saturate(120%)`;
 
@@ -1611,7 +1767,10 @@
       }
 
       function stepRingBuffer(delayWaveWeight, timeScale) {
-        const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, PARAMS.chronoRGB);
+        const swellEnv = feedbackSwell.env;
+        const flavor = SWELL_FLAVORS[feedbackSwell.flavorIdx];
+        const dynChrono = PARAMS.chronoRGB + swellEnv * 5;
+        const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, dynChrono);
         const idxR = (ringWriteIdx - tapR + RING_SIZE) % RING_SIZE;
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
         const idxB = (ringWriteIdx - tapB + RING_SIZE) % RING_SIZE;
@@ -1619,20 +1778,48 @@
         chRBuf.ctx.globalCompositeOperation = 'source-over';
         chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
         chRBuf.ctx.globalCompositeOperation = 'multiply';
-        chRBuf.ctx.fillStyle = '#ff0000';
+        chRBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.r : '#ff0000';
         chRBuf.ctx.fillRect(0, 0, procW, procH);
+        if (swellEnv > 0.02 && swellEnv < 0.99) {
+          // Smooth blend between standard RGB and swell palette (zero color jump!)
+          chRBuf.ctx.globalCompositeOperation = 'source-over';
+          chRBuf.ctx.globalAlpha = 1 - swellEnv;
+          chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
+          chRBuf.ctx.globalCompositeOperation = 'multiply';
+          chRBuf.ctx.fillStyle = '#ff0000';
+          chRBuf.ctx.fillRect(0, 0, procW, procH);
+          chRBuf.ctx.globalAlpha = 1;
+        }
 
         chGBuf.ctx.globalCompositeOperation = 'source-over';
         chGBuf.ctx.drawImage(ringBuffer[idxG].canvas, 0, 0);
         chGBuf.ctx.globalCompositeOperation = 'multiply';
-        chGBuf.ctx.fillStyle = '#00ff00';
+        chGBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.g : '#00ff00';
         chGBuf.ctx.fillRect(0, 0, procW, procH);
+        if (swellEnv > 0.02 && swellEnv < 0.99) {
+          chGBuf.ctx.globalCompositeOperation = 'source-over';
+          chGBuf.ctx.globalAlpha = 1 - swellEnv;
+          chGBuf.ctx.drawImage(ringBuffer[idxG].canvas, 0, 0);
+          chGBuf.ctx.globalCompositeOperation = 'multiply';
+          chGBuf.ctx.fillStyle = '#00ff00';
+          chGBuf.ctx.fillRect(0, 0, procW, procH);
+          chGBuf.ctx.globalAlpha = 1;
+        }
 
         chBBuf.ctx.globalCompositeOperation = 'source-over';
         chBBuf.ctx.drawImage(ringBuffer[idxB].canvas, 0, 0);
         chBBuf.ctx.globalCompositeOperation = 'multiply';
-        chBBuf.ctx.fillStyle = '#0000ff';
+        chBBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.b : '#0000ff';
         chBBuf.ctx.fillRect(0, 0, procW, procH);
+        if (swellEnv > 0.02 && swellEnv < 0.99) {
+          chBBuf.ctx.globalCompositeOperation = 'source-over';
+          chBBuf.ctx.globalAlpha = 1 - swellEnv;
+          chBBuf.ctx.drawImage(ringBuffer[idxB].canvas, 0, 0);
+          chBBuf.ctx.globalCompositeOperation = 'multiply';
+          chBBuf.ctx.fillStyle = '#0000ff';
+          chBBuf.ctx.fillRect(0, 0, procW, procH);
+          chBBuf.ctx.globalAlpha = 1;
+        }
 
         chronoBuf.ctx.globalCompositeOperation = 'source-over';
         chronoBuf.ctx.fillStyle = '#000000';
@@ -1641,6 +1828,21 @@
         chronoBuf.ctx.drawImage(chRBuf.canvas, 0, 0);
         chronoBuf.ctx.drawImage(chGBuf.canvas, 0, 0);
         chronoBuf.ctx.drawImage(chBBuf.canvas, 0, 0);
+
+        // During feedback swells, imbue the feedback tail with its distinct signature color or solarized inversion
+        if (swellEnv > 0.015) {
+          if (flavor.invert) {
+            chronoBuf.ctx.globalCompositeOperation = 'exclusion';
+            chronoBuf.ctx.globalAlpha = swellEnv * 0.34;
+            chronoBuf.ctx.fillStyle = '#24b8d8';
+            chronoBuf.ctx.fillRect(0, 0, procW, procH);
+          }
+          chronoBuf.ctx.globalCompositeOperation = 'color';
+          chronoBuf.ctx.globalAlpha = swellEnv * 0.58;
+          chronoBuf.ctx.fillStyle = flavor.tint;
+          chronoBuf.ctx.fillRect(0, 0, procW, procH);
+          chronoBuf.ctx.globalAlpha = 1;
+        }
         chronoBuf.ctx.globalCompositeOperation = 'source-over';
 
         const fCtx = feedbackStepBuf.ctx;
@@ -1648,12 +1850,18 @@
         fCtx.fillStyle = '#000000';
         fCtx.fillRect(0, 0, procW, procH);
 
-        const spinRad = ((PARAMS.spin * timeScale) * Math.PI) / 180;
+        // Swell gently widens spin & outward expansion while boosting feedback depth up to ~0.968
+        const dynSpin = PARAMS.spin + swellEnv * 0.22;
+        const spinRad = ((dynSpin * timeScale) * Math.PI) / 180;
         const aspectMax = Math.max(procW / procH, procH / procW);
         const minCoverForSpin = Math.cos(Math.abs(spinRad)) + Math.sin(Math.abs(spinRad)) * aspectMax + 0.016;
-        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + smoothedSubPunch * PARAMS.subZoomPunch * 0.055) * timeScale;
+        const swellZoomBoost = swellEnv * 0.022;
+        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + swellZoomBoost + smoothedSubPunch * PARAMS.subZoomPunch * 0.055) * timeScale;
         const zoomScale = Math.max(minCoverForSpin, Math.min(1.28, rawZoom));
-        const dynFeedback = Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
+
+        const baseFb = Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
+        const targetSwellFb = Math.pow(0.968, timeScale);
+        const dynFeedback = baseFb + (targetSwellFb - baseFb) * swellEnv;
 
         fCtx.save();
         fCtx.translate(procW * 0.5, procH * 0.5);
@@ -1673,7 +1881,9 @@
         fCtx.globalAlpha = 1;
 
         if (PARAMS.lumaGate > 0.005) {
-          const burnVal = Math.max(18, Math.round(255 * (1 - PARAMS.lumaGate * 0.36 * timeScale)));
+          // Relax lumaGate slightly during swell peak so long lush dub trails hang in the air without clipping
+          const effectiveGate = PARAMS.lumaGate * (1 - swellEnv * 0.38);
+          const burnVal = Math.max(18, Math.round(255 * (1 - effectiveGate * 0.36 * timeScale)));
           fCtx.globalCompositeOperation = 'color-burn';
           fCtx.fillStyle = `rgb(${burnVal},${burnVal},${burnVal})`;
           fCtx.fillRect(0, 0, procW, procH);
@@ -1684,7 +1894,7 @@
         writeSlot.ctx.globalCompositeOperation = 'source-over';
         writeSlot.ctx.drawImage(feedbackStepBuf.canvas, 0, 0);
         writeSlot.ctx.globalCompositeOperation = 'screen';
-        writeSlot.ctx.globalAlpha = 0.28 + 0.46 * delayWaveWeight;
+        writeSlot.ctx.globalAlpha = Math.min(0.88, 0.28 + 0.46 * delayWaveWeight + swellEnv * 0.18);
         writeSlot.ctx.drawImage(seedBuf.canvas, 0, 0);
         writeSlot.ctx.globalAlpha = 1;
         writeSlot.ctx.globalCompositeOperation = 'source-over';
@@ -1720,6 +1930,7 @@
         maintainDeckQueue(deckA);
         maintainDeckQueue(deckB);
         updateAudioAnalysis(nowMs);
+        updateFeedbackSwell(tNow);
 
         const targetPunch = audioState.subPunch;
         smoothedSubPunch += (targetPunch - smoothedSubPunch) * (targetPunch > smoothedSubPunch ? 0.08 : 0.04);
@@ -1778,14 +1989,14 @@
         const currentModeName = SHOWCASE_MODES[currentModeIdx];
         renderMixModePair(currentModeName, crossfader, elapsedSec, fgBuf.ctx, seedBuf.ctx);
 
-        let activeDelayWeight = MODE_DELAY_WEIGHT[currentModeName] ?? 1.0;
+        let baseDelayWeight = MODE_DELAY_WEIGHT[currentModeName] ?? 1.0;
 
         if (prevModeIdx !== currentModeIdx) {
           const rawBlend = Math.min(1, Math.max(0, (tNow - modeTransitionStartMs) / MODE_TRANSITION_MS));
           const blendT = quinticSmooth(rawBlend);
           const prevModeName = SHOWCASE_MODES[prevModeIdx];
           const prevWeight = MODE_DELAY_WEIGHT[prevModeName] ?? 1.0;
-          activeDelayWeight = prevWeight + (activeDelayWeight - prevWeight) * blendT;
+          baseDelayWeight = prevWeight + (baseDelayWeight - prevWeight) * blendT;
 
           if (rawBlend < 1) {
             renderMixModePair(prevModeName, crossfader, elapsedSec, prevFgBuf.ctx, prevSeedBuf.ctx);
@@ -1808,6 +2019,10 @@
           }
         }
 
+        // Periodic ~40s feedback swell lifts delay presence smoothly up to 1.0 even during calm dissolve phases
+        const swellEnv = feedbackSwell.env;
+        const activeDelayWeight = baseDelayWeight + (1.0 - baseDelayWeight) * swellEnv;
+
         const timeScale = Math.max(0.4, Math.min(1.6, smoothDtMs / STEP_MS));
         stepRingBuffer(activeDelayWeight, timeScale);
 
@@ -1816,11 +2031,13 @@
         cCtx.fillStyle = '#000000';
         cCtx.fillRect(0, 0, procW, procH);
 
-        cCtx.globalAlpha = 0.18 + 0.82 * activeDelayWeight;
+        cCtx.globalAlpha = Math.min(1, 0.20 + 0.80 * activeDelayWeight);
         cCtx.drawImage(feedbackStepBuf.canvas, 0, 0);
         cCtx.globalAlpha = 1;
 
-        const dynForeground = PARAMS.foregroundClarity + (0.92 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
+        // During ~40s feedback swells, dry foreground gently ducks so lush colored feedback waves wash across the canvas
+        const baseFg = PARAMS.foregroundClarity + (0.90 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
+        const dynForeground = baseFg * (1 - swellEnv * 0.34);
         if (dynForeground > 0.005) {
           cCtx.globalAlpha = dynForeground;
           cCtx.drawImage(fgBuf.canvas, 0, 0);
@@ -1834,7 +2051,7 @@
         const lfo29 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 29.0) + 1.4);
         const lfo41 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 41.0) + 2.9);
 
-        const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive);
+        const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive + swellEnv * 0.14);
 
         // 1. Liquid Analog Motion Trail / Smear
         const smearEnv = modDrive * (0.28 + 0.72 * Math.pow(lfo29, 1.4));
@@ -1855,7 +2072,7 @@
 
           cCtx.save();
           cCtx.globalCompositeOperation = 'screen';
-          cCtx.globalAlpha = Math.min(0.32, smearEnv * 0.65);
+          cCtx.globalAlpha = Math.min(0.36, smearEnv * 0.65 + swellEnv * 0.10);
           cCtx.drawImage(smearBuf.canvas, 0, 0);
           cCtx.restore();
         }

@@ -621,6 +621,7 @@
 
           <div class="row">
             <button type="button" id="dly-freeze-btn" data-hint="Бесконечная петля текущего 48-кадрового буфера без записи нового сигнала [F]">[ ∞ DUB FREEZE ]</button>
+            <button type="button" id="dly-swell-btn" class="active" data-hint="Авто-волны усиленного цветного видео-фидбэка раз в ~40 секунд (циан / инверсия / фиолет / изумруд)">Авто-волна 40с</button>
             <button type="button" id="dly-reset-btn" class="no-flex" data-hint="Вернуть параметры видео-дилея к эталонному стартовому пресету">Сброс</button>
           </div>
 
@@ -853,6 +854,7 @@
       const PARAMS = {
         ...DEFAULT_DELAY_PRESET,
         dubFreeze: false,
+        autoSwell: true,
         crossfader: 0.50,
         lfoAutoMix: true,
         audioToMix: 0.00,
@@ -1904,7 +1906,7 @@
       let engineClockMs = 0;
       let globalCornerCursor = 0;
       let globalTransitionStyleCursor = 0;
-      const TRANSITION_STYLES = ['psychedelicAcid', 'pureDissolve', 'prismaticRgb', 'solarLiquid'];
+      const TRANSITION_STYLES = ['cyanotypeDevelop', 'inverseNegative', 'psychedelicAcid', 'prismaticRgb', 'amberHalide'];
 
       function computeDeckPanSpan(deck) {
         const morphMs = Math.max(500, PARAMS.morphTimeSec * 1000);
@@ -1942,7 +1944,7 @@
         morphStartMs: 0,
         morphDurationMs: 9000,
         morphProgress: 1,
-        morphStyle: 'psychedelicAcid',
+        morphStyle: 'cyanotypeDevelop',
         lastSwitchMs: 0,
         autoTimerSec: 10.5,
         camStream: null,
@@ -1968,7 +1970,7 @@
         morphStartMs: 0,
         morphDurationMs: 9000,
         morphProgress: 1,
-        morphStyle: 'pureDissolve',
+        morphStyle: 'inverseNegative',
         lastSwitchMs: 0,
         autoTimerSec: 12.0
       };
@@ -2117,7 +2119,11 @@
 
           if (!deck.current) {
             deck.current = wrapAnchoredFrame(drawable, engineClockMs, computeDeckPanSpan(deck));
-            deck.morphProgress = 1;
+            deck.morphStyle = TRANSITION_STYLES[globalTransitionStyleCursor % TRANSITION_STYLES.length];
+            globalTransitionStyleCursor++;
+            deck.morphStartMs = engineClockMs;
+            deck.morphDurationMs = Math.max(4500, PARAMS.morphTimeSec * 850);
+            deck.morphProgress = 0; // Smooth ADSR cold-start emergence from pure black!
             deck.lastSwitchMs = engineClockMs;
           } else if (deck.queue.length < QUEUE_TARGET) {
             deck.queue.push(drawable);
@@ -2143,7 +2149,7 @@
 
       function advanceDeck(deck, nowMs, forceOverride = false, slotIndex = 0) {
         if (deck.mode === 'cam') return false;
-        if (!forceOverride && deck.prev && deck.morphProgress < 0.78) {
+        if (!forceOverride && deck.morphProgress < 0.84) {
           return false;
         }
         if (deck.queue.length === 0) {
@@ -2485,6 +2491,15 @@
       }
 
       document.getElementById('dly-freeze-btn').addEventListener('click', toggleDubFreeze);
+
+      document.getElementById('dly-swell-btn').addEventListener('click', (e) => {
+        PARAMS.autoSwell = !PARAMS.autoSwell;
+        e.currentTarget.classList.toggle('active', PARAMS.autoSwell);
+        if (!PARAMS.autoSwell) {
+          feedbackSwell.active = false;
+          feedbackSwell.env = 0;
+        }
+      });
 
       function bindSlider(id, paramKey, formatFn) {
         const el = document.getElementById(id);
@@ -2961,6 +2976,14 @@
         return deck.current !== null;
       }
 
+      function evalAdsrStages(rawT) {
+        const masterAttack = quinticSmooth(Math.min(1, rawT / 0.58));
+        const preWave = Math.sin(Math.pow(rawT, 0.82) * Math.PI);
+        const preGhost = masterAttack * preWave;
+        const trueBody = quinticSmooth(Math.max(0, (rawT - 0.14) / 0.86));
+        return { masterAttack, preGhost, trueBody };
+      }
+
       function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
         const fgCtx = fgTargetBuf.ctx;
         const tailCtx = tailTargetBuf.ctx;
@@ -2978,7 +3001,7 @@
         if (!deck.current) return;
 
         if (deck.ghost) {
-          const gt = (nowMs - deck.ghostStartMs) / 2600;
+          const gt = (nowMs - deck.ghostStartMs) / 3000;
           if (gt < 1) {
             const ga = deck.ghost.baseAlpha * (1 - quinticSmooth(Math.max(0, gt)));
             drawAnchoredCoverPan(fgCtx, deck.ghost.frame, procW, procH, ga, nowMs);
@@ -2989,70 +3012,140 @@
           }
         }
 
-        if (deck.prev && deck.morphDurationMs > 1) {
+        if (deck.morphProgress < 1 && deck.morphDurationMs > 1) {
           const rawT = Math.min(1, Math.max(0, (nowMs - deck.morphStartMs) / deck.morphDurationMs));
           deck.morphProgress = rawT;
 
           if (rawT < 1) {
-            const emerge = quinticSmooth(rawT);
-            const bell = Math.sin(rawT * Math.PI);
-            const style = deck.morphStyle || 'psychedelicAcid';
+            const { masterAttack, preGhost, trueBody } = evalAdsrStages(rawT);
+            const style = deck.morphStyle || 'cyanotypeDevelop';
+            const hasPrev = Boolean(deck.prev);
 
             const wCtx = workCurBuf.ctx;
             wCtx.clearRect(0, 0, procW, procH);
             drawAnchoredCoverPan(wCtx, deck.current, procW, procH, 1, nowMs);
 
-            if (style === 'pureDissolve') {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.72), nowMs);
-              fgCtx.globalAlpha = emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
-            } else if (style === 'psychedelicAcid') {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.62), nowMs);
-              if (bell > 0.012) {
-                const hue1 = (rawT * 260 + 35) % 360;
-                const hue2 = (hue1 + 145) % 360;
-                drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, bell * 0.55, 'source-over', `hsl(${hue1.toFixed(1)}, 92%, 56%)`);
-                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, bell * 0.76, 'screen', `hsl(${hue2.toFixed(1)}, 96%, 58%)`);
+            if (hasPrev) {
+              const releaseAlpha = Math.pow(1 - quinticSmooth(rawT), 0.66);
+              if (releaseAlpha > 0.003) {
+                drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, releaseAlpha, nowMs);
               }
-              fgCtx.globalAlpha = emerge * emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
-            } else if (style === 'prismaticRgb') {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.65), nowMs);
-              if (bell > 0.012) {
-                drawPrismaticWave(fgCtx, deck.current, procW, procH, bell, nowMs);
-              }
-              fgCtx.globalAlpha = emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
-            } else {
-              drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, Math.pow(1 - emerge, 0.60), nowMs);
-              if (bell > 0.012) {
-                const solHue = (bell * 210 + 190) % 360;
-                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, bell * PARAMS.invDepth, 'difference', `hsl(${solHue.toFixed(1)}, 90%, 55%)`);
-                fgCtx.save();
-                fgCtx.globalCompositeOperation = 'exclusion';
-                fgCtx.globalAlpha = bell * PARAMS.invDepth * 0.50;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.restore();
-              }
-              fgCtx.globalAlpha = emerge * emerge;
-              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-              fgCtx.globalAlpha = 1;
             }
 
-            const tailPersistence = Math.pow(1 - rawT, 0.42);
-            drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
+            if (style === 'cyanotypeDevelop') {
+              if (preGhost > 0.006) {
+                const pCtx = prismTmpBuf.ctx;
+                pCtx.globalCompositeOperation = 'source-over';
+                pCtx.fillStyle = '#000000';
+                pCtx.fillRect(0, 0, procW, procH);
+                pCtx.drawImage(workCurBuf.canvas, 0, 0);
+                pCtx.globalCompositeOperation = 'multiply';
+                pCtx.fillStyle = '#00e8ff';
+                pCtx.fillRect(0, 0, procW, procH);
+
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'screen';
+                fgCtx.globalAlpha = preGhost * 0.88;
+                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                fgCtx.restore();
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else if (style === 'inverseNegative') {
+              if (preGhost > 0.006) {
+                if (hasPrev) {
+                  drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * PARAMS.invDepth, 'difference', 'hsl(192, 92%, 58%)');
+                  fgCtx.save();
+                  fgCtx.globalCompositeOperation = 'exclusion';
+                  fgCtx.globalAlpha = preGhost * PARAMS.invDepth * 0.52;
+                  fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                  fgCtx.restore();
+                } else {
+                  const pCtx = prismTmpBuf.ctx;
+                  pCtx.globalCompositeOperation = 'source-over';
+                  pCtx.fillStyle = '#18a8c8';
+                  pCtx.fillRect(0, 0, procW, procH);
+                  pCtx.globalCompositeOperation = 'difference';
+                  pCtx.drawImage(workCurBuf.canvas, 0, 0);
+
+                  fgCtx.save();
+                  fgCtx.globalCompositeOperation = 'screen';
+                  fgCtx.globalAlpha = preGhost * 0.82;
+                  fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                  fgCtx.restore();
+                }
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody * trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else if (style === 'psychedelicAcid') {
+              if (preGhost > 0.006) {
+                const hue1 = (rawT * 240 + 175) % 360;
+                const hue2 = (hue1 + 135) % 360;
+                if (hasPrev) {
+                  drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, preGhost * 0.48, 'source-over', `hsl(${hue1.toFixed(1)}, 92%, 55%)`);
+                }
+                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.82, 'screen', `hsl(${hue2.toFixed(1)}, 96%, 58%)`);
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else if (style === 'prismaticRgb') {
+              if (preGhost > 0.006) {
+                drawPrismaticWave(fgCtx, deck.current, procW, procH, preGhost, nowMs);
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            } else {
+              if (preGhost > 0.006) {
+                const pCtx = prismTmpBuf.ctx;
+                pCtx.globalCompositeOperation = 'source-over';
+                pCtx.fillStyle = '#000000';
+                pCtx.fillRect(0, 0, procW, procH);
+                pCtx.drawImage(workCurBuf.canvas, 0, 0);
+                pCtx.globalCompositeOperation = 'multiply';
+                pCtx.fillStyle = rawT < 0.45 ? '#d948ff' : '#ff9d2e';
+                pCtx.fillRect(0, 0, procW, procH);
+
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'screen';
+                fgCtx.globalAlpha = preGhost * 0.84;
+                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                fgCtx.restore();
+              }
+              if (trueBody > 0.003) {
+                fgCtx.globalAlpha = trueBody;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.globalAlpha = 1;
+              }
+            }
+
+            if (hasPrev) {
+              const tailPersistence = Math.pow(1 - rawT, 0.44);
+              drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
+            }
             tailCtx.save();
             tailCtx.globalCompositeOperation = 'screen';
-            tailCtx.globalAlpha = (0.35 * bell + 0.65 * emerge) * 0.85;
+            tailCtx.globalAlpha = masterAttack * (0.35 * preGhost + 0.65 * trueBody) * 0.88;
             tailCtx.drawImage(workCurBuf.canvas, 0, 0);
             tailCtx.restore();
             return;
           }
-          releaseAnchoredFrame(deck.prev);
-          deck.prev = null;
+
+          if (deck.prev) {
+            releaseAnchoredFrame(deck.prev);
+            deck.prev = null;
+          }
           deck.morphProgress = 1;
         }
 
@@ -3263,10 +3356,10 @@
         'solarizedPhase'
       ];
       const AUTO_DELAY_WEIGHTS = {
-        psychedelicBloom: 1.00,
-        pureDissolve: 0.16,
-        prismaticAura: 0.88,
-        solarizedPhase: 0.48,
+        psychedelicBloom: 0.92,
+        pureDissolve: 0.22,
+        prismaticAura: 0.84,
+        solarizedPhase: 0.52,
         hardLuma: 0.90,
         motionPunch: 0.90
       };
@@ -3279,7 +3372,59 @@
       let smoothedAudioDrive = 0;
 
       /* =========================================================================
-         CHRONO-RGB & 48-FRAME RING BUFFER STEP (CACHED FILTER STRING)
+         PERIODIC ~40s VIDEO FEEDBACK SWELL ENGINE (4 DISTINCT COLOR CHARACTERS)
+         ========================================================================= */
+      const SWELL_FLAVORS = [
+        { name: 'cyanPhosphor',  r: '#005577', g: '#00eeff', b: '#22ffff', tint: 'hsl(187, 96%, 54%)', invert: false },
+        { name: 'invertedSolar', r: '#ff2277', g: '#11ddff', b: '#9933ff', tint: 'hsl(205, 92%, 58%)', invert: true  },
+        { name: 'violetAcid',    r: '#cc11ff', g: '#2255ff', b: '#ff33aa', tint: 'hsl(288, 94%, 58%)', invert: false },
+        { name: 'emeraldGold',   r: '#ffaa11', g: '#00ffaa', b: '#118866', tint: 'hsl(158, 92%, 52%)', invert: false }
+      ];
+
+      const feedbackSwell = {
+        active: false,
+        startMs: 0,
+        durationMs: 14500,
+        nextTriggerMs: 24000,
+        flavorIdx: 0,
+        env: 0
+      };
+
+      function updateFeedbackSwell(tNow) {
+        if (!PARAMS.autoSwell || PARAMS.dubFreeze) {
+          feedbackSwell.env *= 0.94;
+          return;
+        }
+        if (!feedbackSwell.active) {
+          if (tNow >= feedbackSwell.nextTriggerMs) {
+            feedbackSwell.active = true;
+            feedbackSwell.startMs = tNow;
+            feedbackSwell.durationMs = randInt(13000, 16500);
+            feedbackSwell.env = 0;
+          } else {
+            feedbackSwell.env = 0;
+            return;
+          }
+        }
+
+        const p = (tNow - feedbackSwell.startMs) / feedbackSwell.durationMs;
+        if (p >= 1) {
+          feedbackSwell.active = false;
+          feedbackSwell.env = 0;
+          feedbackSwell.flavorIdx = (feedbackSwell.flavorIdx + 1) % SWELL_FLAVORS.length;
+          feedbackSwell.nextTriggerMs = tNow + randInt(25000, 32000);
+          return;
+        }
+
+        if (p < 0.32) {
+          feedbackSwell.env = quinticSmooth(p / 0.32);
+        } else {
+          feedbackSwell.env = quinticSmooth(1 - (p - 0.32) / 0.68);
+        }
+      }
+
+      /* =========================================================================
+         CHRONO-RGB & 48-FRAME RING BUFFER STEP (CACHED FILTER + COLORED SWELLS)
          ========================================================================= */
       let cachedHueDeg = -999;
       let cachedHueFilterStr = 'none';
@@ -3295,7 +3440,10 @@
       }
 
       function stepRingBuffer(delayWaveWeight, timeScale) {
-        const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, PARAMS.chronoRGB);
+        const swellEnv = feedbackSwell.env;
+        const flavor = SWELL_FLAVORS[feedbackSwell.flavorIdx];
+        const dynChrono = PARAMS.chronoRGB + swellEnv * 5;
+        const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, dynChrono);
         const idxR = (ringWriteIdx - tapR + RING_SIZE) % RING_SIZE;
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
         const idxB = (ringWriteIdx - tapB + RING_SIZE) % RING_SIZE;
@@ -3303,20 +3451,47 @@
         chRBuf.ctx.globalCompositeOperation = 'source-over';
         chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
         chRBuf.ctx.globalCompositeOperation = 'multiply';
-        chRBuf.ctx.fillStyle = '#ff0000';
+        chRBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.r : '#ff0000';
         chRBuf.ctx.fillRect(0, 0, procW, procH);
+        if (swellEnv > 0.02 && swellEnv < 0.99) {
+          chRBuf.ctx.globalCompositeOperation = 'source-over';
+          chRBuf.ctx.globalAlpha = 1 - swellEnv;
+          chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
+          chRBuf.ctx.globalCompositeOperation = 'multiply';
+          chRBuf.ctx.fillStyle = '#ff0000';
+          chRBuf.ctx.fillRect(0, 0, procW, procH);
+          chRBuf.ctx.globalAlpha = 1;
+        }
 
         chGBuf.ctx.globalCompositeOperation = 'source-over';
         chGBuf.ctx.drawImage(ringBuffer[idxG].canvas, 0, 0);
         chGBuf.ctx.globalCompositeOperation = 'multiply';
-        chGBuf.ctx.fillStyle = '#00ff00';
+        chGBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.g : '#00ff00';
         chGBuf.ctx.fillRect(0, 0, procW, procH);
+        if (swellEnv > 0.02 && swellEnv < 0.99) {
+          chGBuf.ctx.globalCompositeOperation = 'source-over';
+          chGBuf.ctx.globalAlpha = 1 - swellEnv;
+          chGBuf.ctx.drawImage(ringBuffer[idxG].canvas, 0, 0);
+          chGBuf.ctx.globalCompositeOperation = 'multiply';
+          chGBuf.ctx.fillStyle = '#00ff00';
+          chGBuf.ctx.fillRect(0, 0, procW, procH);
+          chGBuf.ctx.globalAlpha = 1;
+        }
 
         chBBuf.ctx.globalCompositeOperation = 'source-over';
         chBBuf.ctx.drawImage(ringBuffer[idxB].canvas, 0, 0);
         chBBuf.ctx.globalCompositeOperation = 'multiply';
-        chBBuf.ctx.fillStyle = '#0000ff';
+        chBBuf.ctx.fillStyle = swellEnv > 0.02 ? flavor.b : '#0000ff';
         chBBuf.ctx.fillRect(0, 0, procW, procH);
+        if (swellEnv > 0.02 && swellEnv < 0.99) {
+          chBBuf.ctx.globalCompositeOperation = 'source-over';
+          chBBuf.ctx.globalAlpha = 1 - swellEnv;
+          chBBuf.ctx.drawImage(ringBuffer[idxB].canvas, 0, 0);
+          chBBuf.ctx.globalCompositeOperation = 'multiply';
+          chBBuf.ctx.fillStyle = '#0000ff';
+          chBBuf.ctx.fillRect(0, 0, procW, procH);
+          chBBuf.ctx.globalAlpha = 1;
+        }
 
         chronoBuf.ctx.globalCompositeOperation = 'source-over';
         chronoBuf.ctx.fillStyle = '#000000';
@@ -3325,6 +3500,20 @@
         chronoBuf.ctx.drawImage(chRBuf.canvas, 0, 0);
         chronoBuf.ctx.drawImage(chGBuf.canvas, 0, 0);
         chronoBuf.ctx.drawImage(chBBuf.canvas, 0, 0);
+
+        if (swellEnv > 0.015) {
+          if (flavor.invert) {
+            chronoBuf.ctx.globalCompositeOperation = 'exclusion';
+            chronoBuf.ctx.globalAlpha = swellEnv * 0.34;
+            chronoBuf.ctx.fillStyle = '#24b8d8';
+            chronoBuf.ctx.fillRect(0, 0, procW, procH);
+          }
+          chronoBuf.ctx.globalCompositeOperation = 'color';
+          chronoBuf.ctx.globalAlpha = swellEnv * 0.58;
+          chronoBuf.ctx.fillStyle = flavor.tint;
+          chronoBuf.ctx.fillRect(0, 0, procW, procH);
+          chronoBuf.ctx.globalAlpha = 1;
+        }
         chronoBuf.ctx.globalCompositeOperation = 'source-over';
 
         const fCtx = feedbackStepBuf.ctx;
@@ -3332,16 +3521,21 @@
         fCtx.fillStyle = '#000000';
         fCtx.fillRect(0, 0, procW, procH);
 
-        const spinRad = ((PARAMS.spin * timeScale) * Math.PI) / 180;
+        const dynSpin = PARAMS.spin + swellEnv * 0.22;
+        const spinRad = ((dynSpin * timeScale) * Math.PI) / 180;
         const aspectMax = Math.max(procW / procH, procH / procW);
         const minCover = PARAMS.tunnelZoom >= 0
           ? (Math.cos(Math.abs(spinRad)) + Math.sin(Math.abs(spinRad)) * aspectMax + 0.016)
           : 0.55;
-        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + smoothedSubPunch * PARAMS.subZoomPunch * 0.055) * timeScale;
+        const swellZoomBoost = PARAMS.tunnelZoom >= 0 ? (swellEnv * 0.022) : 0;
+        const rawZoom = 1.0 + ((PARAMS.tunnelZoom / 100) * (0.45 + 0.55 * delayWaveWeight) + swellZoomBoost + smoothedSubPunch * PARAMS.subZoomPunch * 0.055) * timeScale;
         const zoomScale = Math.max(minCover, Math.min(1.32, rawZoom));
+
+        const baseFb = Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
+        const targetSwellFb = Math.pow(Math.max(PARAMS.delayFeedback, 0.968), timeScale);
         const effectiveFb = PARAMS.dubFreeze
           ? 0.995
-          : Math.pow(PARAMS.delayFeedback, timeScale) * (0.38 + 0.62 * delayWaveWeight);
+          : (baseFb + (targetSwellFb - baseFb) * swellEnv);
 
         const hueInt = Math.round(PARAMS.acidHue);
         if (hueInt !== cachedHueDeg) {
@@ -3367,7 +3561,8 @@
         fCtx.globalAlpha = 1;
 
         if (!PARAMS.dubFreeze && PARAMS.lumaGate > 0.005) {
-          const burnVal = Math.max(18, Math.round(255 * (1 - PARAMS.lumaGate * 0.36 * timeScale)));
+          const effectiveGate = PARAMS.lumaGate * (1 - swellEnv * 0.38);
+          const burnVal = Math.max(18, Math.round(255 * (1 - effectiveGate * 0.36 * timeScale)));
           fCtx.globalCompositeOperation = 'color-burn';
           fCtx.fillStyle = `rgb(${burnVal},${burnVal},${burnVal})`;
           fCtx.fillRect(0, 0, procW, procH);
@@ -3380,7 +3575,7 @@
 
         if (!PARAMS.dubFreeze) {
           writeSlot.ctx.globalCompositeOperation = 'screen';
-          writeSlot.ctx.globalAlpha = 0.28 + 0.46 * delayWaveWeight;
+          writeSlot.ctx.globalAlpha = Math.min(0.88, 0.28 + 0.46 * delayWaveWeight + swellEnv * 0.18);
           writeSlot.ctx.drawImage(seedBuf.canvas, 0, 0);
           writeSlot.ctx.globalAlpha = 1;
           writeSlot.ctx.globalCompositeOperation = 'source-over';
@@ -3425,14 +3620,13 @@
       }
 
       /* =========================================================================
-         ZERO-JITTER VSYNC RENDER LOOP (+ 20ms FALLBACK ONLY WHEN HIDDEN FOR MACOS PROJECTOR)
+         ZERO-JITTER VSYNC RENDER LOOP (+ 25ms FALLBACK ONLY WHEN HIDDEN FOR MACOS PROJECTOR)
          ========================================================================= */
       let lastTickTimestamp = null;
       let lastRafMs = performance.now();
       let smoothDtMs = 16.667;
 
       function tickEngine(nowMs, fromFallbackTimer = false) {
-        // Never drop 120Hz ProMotion VSync frames (removed `nowMs - lastTickMs < 11` gate!)
         if (fromFallbackTimer && (nowMs - lastRafMs < 45)) return;
 
         if (lastTickTimestamp === null) {
@@ -3449,6 +3643,7 @@
         maintainDeckQueue(deckA);
         maintainDeckQueue(deckB);
         updateAudioAnalysis(nowMs);
+        updateFeedbackSwell(tNow);
 
         const targetPunch = audioState.subPunch;
         smoothedSubPunch += (targetPunch - smoothedSubPunch) * (targetPunch > smoothedSubPunch ? 0.08 : 0.04);
@@ -3503,7 +3698,7 @@
         if (hasA && !hasB) effectiveMix = 0;
         else if (!hasA && hasB) effectiveMix = 1;
 
-        let activeDelayWeight = 1.0;
+        let baseDelayWeight = 1.0;
 
         if (PARAMS.mixMode === 'autoAlternate') {
           if (hasA && hasB && tNow >= nextAutoSwitchMs) {
@@ -3514,14 +3709,14 @@
           }
           const curAutoName = AUTO_CYCLE_MODES[autoCycleIdx];
           renderSingleMixMode(curAutoName, effectiveMix, elapsedSec, fgBuf.ctx, seedBuf.ctx);
-          activeDelayWeight = AUTO_DELAY_WEIGHTS[curAutoName] ?? 1.0;
+          baseDelayWeight = AUTO_DELAY_WEIGHTS[curAutoName] ?? 1.0;
 
           if (prevAutoCycleIdx !== autoCycleIdx) {
             const rawBlend = Math.min(1, Math.max(0, (tNow - autoTransitionStartMs) / AUTO_TRANSITION_MS));
             const blendT = quinticSmooth(rawBlend);
             const prevAutoName = AUTO_CYCLE_MODES[prevAutoCycleIdx];
             const prevW = AUTO_DELAY_WEIGHTS[prevAutoName] ?? 1.0;
-            activeDelayWeight = prevW + (activeDelayWeight - prevW) * blendT;
+            baseDelayWeight = prevW + (baseDelayWeight - prevW) * blendT;
 
             if (rawBlend < 1) {
               renderSingleMixMode(prevAutoName, effectiveMix, elapsedSec, prevFgBuf.ctx, prevSeedBuf.ctx);
@@ -3544,8 +3739,11 @@
           }
         } else {
           renderSingleMixMode(PARAMS.mixMode, effectiveMix, elapsedSec, fgBuf.ctx, seedBuf.ctx);
-          activeDelayWeight = AUTO_DELAY_WEIGHTS[PARAMS.mixMode] ?? 1.0;
+          baseDelayWeight = AUTO_DELAY_WEIGHTS[PARAMS.mixMode] ?? 1.0;
         }
+
+        const swellEnv = feedbackSwell.env;
+        const activeDelayWeight = baseDelayWeight + (1.0 - baseDelayWeight) * swellEnv;
 
         const timeScale = Math.max(0.4, Math.min(1.6, smoothDtMs / STEP_MS));
         stepRingBuffer(activeDelayWeight, timeScale);
@@ -3554,12 +3752,13 @@
         cCtx.globalCompositeOperation = 'source-over';
         cCtx.fillStyle = '#000000';
         cCtx.fillRect(0, 0, procW, procH);
-        cCtx.globalAlpha = PARAMS.dubFreeze ? 1.0 : (0.18 + 0.82 * activeDelayWeight);
+        cCtx.globalAlpha = PARAMS.dubFreeze ? 1.0 : Math.min(1, 0.20 + 0.80 * activeDelayWeight);
         cCtx.drawImage(feedbackStepBuf.canvas, 0, 0);
         cCtx.globalAlpha = 1;
 
         if (!PARAMS.dubFreeze && PARAMS.foregroundClarity > 0.005) {
-          const dynFg = PARAMS.foregroundClarity + (0.92 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
+          const baseFg = PARAMS.foregroundClarity + (0.90 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
+          const dynFg = baseFg * (1 - swellEnv * 0.34);
           cCtx.globalAlpha = Math.min(1, dynFg);
           cCtx.drawImage(fgBuf.canvas, 0, 0);
           cCtx.globalAlpha = 1;
@@ -3569,9 +3768,9 @@
         const lfo29 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 29.0) + 1.4);
         const lfo41 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 41.0) + 2.9);
 
-        const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive);
+        const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive + swellEnv * 0.14);
 
-        // 1. Liquid Analog Smear Trail (zero dynamic ctx.filter)
+        // 1. Liquid Analog Smear Trail
         const smearEnv = PARAMS.pixelAmount * (0.25 + modDrive * (0.45 + 0.55 * lfo29));
         if (PARAMS.pixelAmount > 0.005 && smearEnv > 0.01) {
           const sCtx = smearBuf.ctx;
@@ -3590,7 +3789,7 @@
 
           cCtx.save();
           cCtx.globalCompositeOperation = 'screen';
-          cCtx.globalAlpha = Math.min(0.42, smearEnv * 0.72);
+          cCtx.globalAlpha = Math.min(0.46, smearEnv * 0.72 + swellEnv * 0.10);
           cCtx.drawImage(smearBuf.canvas, 0, 0);
           cCtx.restore();
         }
