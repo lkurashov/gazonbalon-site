@@ -125,7 +125,7 @@
       };
 
       const RING_SIZE = 48;
-      const QUEUE_TARGET = 4;
+      const QUEUE_TARGET = 5;
       const API_TIMEOUT_MS = 4500;
       const IMG_COLD_TIMEOUT_MS = 9000;
       const IMG_WARM_TIMEOUT_MS = 5500;
@@ -1189,20 +1189,42 @@
       let globalTransitionStyleCursor = randInt(0, 4);
 
       const TRANSITION_STYLES = ['cyanotypeDevelop', 'inverseNegative', 'psychedelicAcid', 'prismaticRgb', 'amberHalide'];
+      const WEAVE_OPS = ['soft-light', 'screen', 'overlay'];
+      let globalWeaveCursor = randInt(0, WEAVE_OPS.length - 1);
 
-      function wrapAnchoredFrame(img, nowMs, panDurationMs) {
+      // Wrap an image into a polyphonic granular synthesizer voice with its own scale, diagonal trajectory & C2-continuous ADSR envelope
+      function createGranularVoice(img, nowMs, attackMs, minSustainMs, releaseMs) {
         const corner = globalCornerCursor;
         globalCornerCursor = (globalCornerCursor + 1) & 3;
+
+        const style = TRANSITION_STYLES[globalTransitionStyleCursor % TRANSITION_STYLES.length];
+        globalTransitionStyleCursor++;
+
+        const weaveOp = WEAVE_OPS[globalWeaveCursor % WEAVE_OPS.length];
+        globalWeaveCursor++;
+
+        // Subtle per-grain spatial scale variation (1.88x .. 2.34x) creates organic multi-plane dream parallax
+        const grainScale = 1.88 + Math.random() * 0.46;
+        const expectedSpan = attackMs + minSustainMs + releaseMs + randInt(3500, 6500);
+
         return {
           img,
           corner,
+          style,
+          weaveOp,
+          grainScale,
           bornMs: nowMs,
-          panDurationMs: Math.max(16000, panDurationMs)
+          attackMs,
+          minSustainMs,
+          releaseMs,
+          releaseStartMs: Infinity,
+          panDurationMs: Math.max(24000, expectedSpan),
+          quickFade: 1.0
         };
       }
 
-      // True shuffled provider bag (Fisher-Yates without replacement) so EVERY session starts with a completely random culture/archive!
-      function createDeck(providers, minHoldMs, maxHoldMs, startStyleIdx) {
+      // Polyphonic granular deck (`voices` holds 2-3 simultaneously active overlapping grains per deck = 4-6 across A+B!)
+      function createDeck(providers, minSpawnMs, maxSpawnMs) {
         return {
           providers,
           providerBag: [],
@@ -1210,23 +1232,17 @@
           urlStash: [],
           queue: [],
           inFlight: 0,
-          current: null,
-          prev: null,
-          morphStartMs: 0,
-          morphDurationMs: 11500,
-          morphProgress: 1,
-          morphStyle: TRANSITION_STYLES[startStyleIdx % TRANSITION_STYLES.length],
+          voices: [],
           lastSwitchMs: 0,
-          nextSwitchDelayMs: randInt(minHoldMs, maxHoldMs),
-          minHoldMs,
-          maxHoldMs
+          nextSwitchDelayMs: randInt(minSpawnMs, maxSpawnMs),
+          minSpawnMs,
+          maxSpawnMs
         };
       }
 
       function nextRandomProviderFromDeck(deck) {
         if (!deck.providerBag || deck.providerBag.length === 0) {
           deck.providerBag = shuffleArray([...deck.providers]);
-          // Avoid immediate back-to-back repeat across bag boundary
           if (deck.providerBag.length > 1 && deck.providerBag[0] === deck.lastProviderFn) {
             const swapIdx = randInt(1, deck.providerBag.length - 1);
             const tmp = deck.providerBag[0];
@@ -1239,7 +1255,7 @@
         return fn;
       }
 
-      // Deck A: World Architecture, Sacred Spaces & Global Expedition Photography (Japan, China, India, Islamic World, Africa, Nature)
+      // Deck A: World Architecture, Sacred Spaces & Global Expedition Photography (~8.5-11.8s grain spawn -> 2-3 concurrent grains)
       const deckA = createDeck(
         [
           discoverWikimediaWorldArchPhotos,
@@ -1249,12 +1265,11 @@
           discoverWikimediaCC0Photos,
           discoverPicsumSeeds
         ],
-        11500,
-        15500,
-        globalTransitionStyleCursor
+        8500,
+        11800
       );
 
-      // Deck B: Non-Western & World Art, Scrolls, Miniatures, Manuscripts & Cosmos (~75% Non-Western: Japan, China, India/Himalaya, Islamic/Africa)
+      // Deck B: Non-Western & World Art, Scrolls, Miniatures, Manuscripts & Cosmos (~9.2-12.8s grain spawn -> 2-3 concurrent grains)
       const deckB = createDeck(
         [
           discoverJapaneseArtCC0,
@@ -1265,14 +1280,12 @@
           discoverNasaLightImages,
           discoverWorldMuseumsMasterworks
         ],
-        12500,
-        16500,
-        globalTransitionStyleCursor + 1
+        9200,
+        12800
       );
 
       async function pullCandidateUrl(deck) {
         while (deck.urlStash.length > 0) {
-          // Pop a random element from stash instead of sequential shift
           const rIdx = randInt(0, deck.urlStash.length - 1);
           const candidate = deck.urlStash.splice(rIdx, 1)[0];
           if (markUrlSeen(candidate)) return candidate;
@@ -1299,25 +1312,35 @@
         return null;
       }
 
+      function spawnVoiceIntoDeck(deck, drawable, nowMs, isColdStart) {
+        const attackMs = isColdStart ? 7600 : randInt(9200, 12400);
+        const minSustainMs = randInt(4500, 7200);
+        const releaseMs = randInt(12500, 16800);
+
+        for (const v of deck.voices) {
+          if (v.releaseStartMs === Infinity) {
+            v.releaseStartMs = Math.max(nowMs, v.bornMs + v.attackMs + v.minSustainMs);
+          }
+        }
+
+        const voice = createGranularVoice(drawable, nowMs, attackMs, minSustainMs, releaseMs);
+        deck.voices.push(voice);
+        deck.lastSwitchMs = nowMs;
+        deck.nextSwitchDelayMs = randInt(deck.minSpawnMs, deck.maxSpawnMs);
+      }
+
       async function pumpDeckWorker(deck) {
         deck.inFlight++;
         try {
           const url = await pullCandidateUrl(deck);
           if (!url) return;
-          const imgTimeout = deck.current === null ? IMG_COLD_TIMEOUT_MS : IMG_WARM_TIMEOUT_MS;
+          const imgTimeout = deck.voices.length === 0 ? IMG_COLD_TIMEOUT_MS : IMG_WARM_TIMEOUT_MS;
           const img = await loadCorsImageWithTimeout(url, imgTimeout);
           const drawable = await prepareBorderlessDrawable(img, false);
 
-          if (!deck.current) {
-            deck.current = wrapAnchoredFrame(drawable, engineClockMs, deck.nextSwitchDelayMs + 16500);
-            deck.morphStyle = TRANSITION_STYLES[globalTransitionStyleCursor % TRANSITION_STYLES.length];
-            globalTransitionStyleCursor++;
-            deck.morphStartMs = engineClockMs;
-            deck.morphDurationMs = 7800; // Ultra-gentle ADSR cold-start emergence from pure black
-            deck.morphProgress = 0;
-            deck.lastSwitchMs = engineClockMs;
+          if (deck.voices.length === 0) {
+            spawnVoiceIntoDeck(deck, drawable, engineClockMs, true);
           } else {
-            // Insert at random position in queue for maximum cross-provider entropy
             const insIdx = randInt(0, deck.queue.length);
             deck.queue.splice(insIdx, 0, drawable);
           }
@@ -1328,38 +1351,25 @@
       }
 
       function maintainDeckQueue(deck) {
-        const needed = QUEUE_TARGET - deck.queue.length + (deck.current ? 0 : 1);
-        const maxWorkers = deck.current === null ? 3 : 2;
+        const needed = QUEUE_TARGET - deck.queue.length + (deck.voices.length > 0 ? 0 : 1);
+        const maxWorkers = deck.voices.length === 0 ? 3 : 2;
         while (deck.inFlight < maxWorkers && deck.inFlight < needed) {
           pumpDeckWorker(deck);
         }
       }
 
       function advanceDeckFrame(deck, nowMs) {
-        if (deck.morphProgress < 0.96) return false;
+        if (deck.voices.length > 0) {
+          const newest = deck.voices[deck.voices.length - 1];
+          if ((nowMs - newest.bornMs) < newest.attackMs * 0.42) return false;
+        }
         if (deck.queue.length === 0) {
           maintainDeckQueue(deck);
           return false;
         }
-        if (deck.prev) {
-          releaseAnchoredFrame(deck.prev);
-          deck.prev = null;
-        }
         const pickIdx = randInt(0, deck.queue.length - 1);
         const nextImg = deck.queue.splice(pickIdx, 1)[0];
-        const morphDur = randInt(10500, 14000);
-        const nextDelay = morphDur + randInt(3200, 5800);
-        const totalPanSpan = nextDelay + morphDur + 4000;
-
-        deck.prev = deck.current;
-        deck.current = wrapAnchoredFrame(nextImg, nowMs, totalPanSpan);
-        deck.morphStyle = TRANSITION_STYLES[globalTransitionStyleCursor % TRANSITION_STYLES.length];
-        globalTransitionStyleCursor++;
-        deck.morphStartMs = nowMs;
-        deck.morphDurationMs = morphDur;
-        deck.morphProgress = 0;
-        deck.lastSwitchMs = nowMs;
-        deck.nextSwitchDelayMs = nextDelay;
+        spawnVoiceIntoDeck(deck, nextImg, nowMs, false);
         maintainDeckQueue(deck);
         return true;
       }
@@ -1396,8 +1406,6 @@
       const prismTmpBuf = makeBuffer(procW, procH, true);
       const fgBuf = makeBuffer(procW, procH, true);
       const seedBuf = makeBuffer(procW, procH, false);
-      const prevFgBuf = makeBuffer(procW, procH, true);
-      const prevSeedBuf = makeBuffer(procW, procH, false);
 
       const chRBuf = makeBuffer(procW, procH, false);
       const chGBuf = makeBuffer(procW, procH, false);
@@ -1415,7 +1423,7 @@
         const ctx = crtOverlay.ctx;
         ctx.clearRect(0, 0, w, h);
 
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.20)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.19)';
         const step = w > 1400 ? 3 : 2;
         for (let y = 0; y < h; y += step) {
           ctx.fillRect(0, y, w, 1);
@@ -1428,35 +1436,65 @@
         const grad = ctx.createRadialGradient(cx, cy, rInner, cx, cy, rOuter);
         grad.addColorStop(0.0, 'rgba(0, 0, 0, 0)');
         grad.addColorStop(0.72, 'rgba(0, 0, 0, 0.11)');
-        grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.65)');
+        grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.64)');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, w, h);
       }
 
+      /* =========================================================================
+         SEAMLESS DUAL-LAYER ORGANIC SILVER-HALIDE EMULSION GRAIN
+         (Unifies all heterogeneous images into one consistent tactile film medium!)
+         ========================================================================= */
       const GRAIN_SIZE = 256;
-      const grainPatterns = [];
       const grainTiles = [];
-      for (let t = 0; t < 2; t++) {
-        const gb = makeBuffer(GRAIN_SIZE, GRAIN_SIZE, false);
-        const imgData = gb.ctx.createImageData(GRAIN_SIZE, GRAIN_SIZE);
+      const procGrainPatterns = [];
+      const mainGrainPatterns = [];
+
+      function buildSeamlessHalideTile(spread, warmBias, clumpWeight) {
+        const S = GRAIN_SIZE;
+        const raw = new Float32Array(S * S);
+        for (let i = 0; i < S * S; i++) {
+          raw[i] = ((Math.random() + Math.random() + Math.random()) / 3 - 0.5) * spread;
+        }
+        const gb = makeBuffer(S, S, false);
+        const imgData = gb.ctx.createImageData(S, S);
         const d = imgData.data;
-        for (let i = 0; i < d.length; i += 4) {
-          const n = ((Math.random() + Math.random() + Math.random()) / 3 - 0.5) * 140;
-          const v = Math.max(0, Math.min(255, Math.round(128 + n)));
-          d[i] = v;
-          d[i + 1] = v;
-          d[i + 2] = Math.max(0, v - 2);
-          d[i + 3] = 255;
+        const sideW = clumpWeight * 0.25;
+        const centerW = 1.0 - clumpWeight;
+
+        for (let y = 0; y < S; y++) {
+          const ym = ((y - 1) & (S - 1)) * S;
+          const yc = y * S;
+          const yp = ((y + 1) & (S - 1)) * S;
+          for (let x = 0; x < S; x++) {
+            const xm = (x - 1) & (S - 1);
+            const xp = (x + 1) & (S - 1);
+            const n =
+              raw[yc + x] * centerW +
+              (raw[yc + xm] + raw[yc + xp] + raw[ym + x] + raw[yp + x]) * sideW;
+            const v = Math.max(0, Math.min(255, Math.round(128 + n)));
+            const o = (yc + x) * 4;
+            d[o] = Math.min(255, v + warmBias);
+            d[o + 1] = v;
+            d[o + 2] = Math.max(0, v - warmBias);
+            d[o + 3] = 255;
+          }
         }
         gb.ctx.putImageData(imgData, 0, 0);
-        grainTiles.push(gb.canvas);
+        return gb.canvas;
       }
 
+      grainTiles.push(buildSeamlessHalideTile(175, 2, 0.36));
+      grainTiles.push(buildSeamlessHalideTile(210, 3, 0.58));
+
       function rebuildGrainPatterns() {
-        grainPatterns.length = 0;
+        mainGrainPatterns.length = 0;
+        procGrainPatterns.length = 0;
         for (let t = 0; t < grainTiles.length; t++) {
-          const pat = mainCtx.createPattern(grainTiles[t], 'repeat');
-          if (pat) grainPatterns.push(pat);
+          const mp = mainCtx.createPattern(grainTiles[t], 'repeat');
+          if (mp) mainGrainPatterns.push(mp);
+          const pp = compBuf.ctx.createPattern(grainTiles[t], 'repeat');
+          if (pp) procGrainPatterns.push(pp);
         }
       }
 
@@ -1483,12 +1521,12 @@
 
         const alphaSet = new Set([
           deckABuf, deckBBuf, deckATailBuf, deckBTailBuf,
-          workCurBuf, prismTmpBuf, fgBuf, prevFgBuf
+          workCurBuf, prismTmpBuf, fgBuf
         ]);
         const allProc = [
           ...ringBuffer,
           deckABuf, deckBBuf, deckATailBuf, deckBTailBuf,
-          workCurBuf, prismTmpBuf, fgBuf, seedBuf, prevFgBuf, prevSeedBuf,
+          workCurBuf, prismTmpBuf, fgBuf, seedBuf,
           chRBuf, chGBuf, chBBuf, chronoBuf, feedbackStepBuf, compBuf, smearBuf, postBuf
         ];
 
@@ -1511,24 +1549,22 @@
       resizeAllBuffers();
 
       function quinticSmooth(t) {
-        return t * t * t * (t * (t * 6 - 15) + 10);
-      }
-
-      function cosineEase(t) {
-        return 0.5 - 0.5 * Math.cos(t * Math.PI);
+        const c = Math.max(0, Math.min(1, t));
+        return c * c * c * (c * (c * 6 - 15) + 10);
       }
 
       /* =========================================================================
-         PURE HARDWARE BILINEAR 2X DIAGONAL GLIDE (NO PER-FRAME FILTER STALLS!)
+         PURE HARDWARE BILINEAR PARALLAX DIAGONAL GLIDE (NEVER STOPS MID-LIFE)
          ========================================================================= */
       function drawAnchoredCoverPan(ctx, frame, w, h, alpha, nowMs) {
-        if (!frame || !frame.img) return;
+        if (!frame || !frame.img || alpha <= 0.001) return;
         const img = frame.img;
         const iw = img.naturalWidth || img.width;
         const ih = img.naturalHeight || img.height;
         if (!iw || !ih) return;
 
-        const scale = 2.0 * Math.max(w / iw, h / ih);
+        const gScale = frame.grainScale || 2.0;
+        const scale = gScale * Math.max(w / iw, h / ih);
         const dw = iw * scale;
         const dh = ih * scale;
 
@@ -1537,27 +1573,27 @@
 
         let startX = 0, startY = 0, endX = 0, endY = 0;
         switch (frame.corner & 3) {
-          case 0: // Top-Right -> diagonally to Bottom-Left
+          case 0:
             startX = overX; startY = 0;
             endX = 0;       endY = overY;
             break;
-          case 1: // Bottom-Right -> diagonally to Top-Left
+          case 1:
             startX = overX; startY = overY;
             endX = 0;       endY = 0;
             break;
-          case 2: // Bottom-Left -> diagonally to Top-Right
+          case 2:
             startX = 0;     startY = overY;
             endX = overX;   endY = 0;
             break;
-          case 3: // Top-Left -> diagonally to Bottom-Right
+          case 3:
           default:
             startX = 0;     startY = 0;
             endX = overX;   endY = overY;
             break;
         }
 
-        const rawP = Math.min(1, Math.max(0, (nowMs - frame.bornMs) / frame.panDurationMs));
-        const panT = cosineEase(rawP);
+        const rawP = Math.max(0, (nowMs - frame.bornMs) / frame.panDurationMs);
+        const panT = 0.5 - 0.5 * Math.cos(rawP * Math.PI);
 
         const dx = startX + (endX - startX) * panT;
         const dy = startY + (endY - startY) * panT;
@@ -1569,6 +1605,7 @@
       }
 
       function drawTintedLayer(targetCtx, srcCanvas, w, h, alpha, compositeOp, hslColor) {
+        if (alpha <= 0.002) return;
         const pCtx = prismTmpBuf.ctx;
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.clearRect(0, 0, w, h);
@@ -1585,6 +1622,7 @@
       }
 
       function drawPrismaticWave(targetCtx, frame, w, h, bell, nowMs) {
+        if (bell <= 0.002) return;
         const pCtx = prismTmpBuf.ctx;
 
         pCtx.globalCompositeOperation = 'source-over';
@@ -1596,7 +1634,7 @@
         pCtx.fillRect(0, 0, w, h);
         targetCtx.save();
         targetCtx.globalCompositeOperation = 'screen';
-        targetCtx.globalAlpha = bell * 0.72;
+        targetCtx.globalAlpha = bell * 0.70;
         targetCtx.drawImage(prismTmpBuf.canvas, 0, 0);
         targetCtx.restore();
 
@@ -1609,198 +1647,290 @@
         pCtx.fillRect(0, 0, w, h);
         targetCtx.save();
         targetCtx.globalCompositeOperation = 'screen';
-        targetCtx.globalAlpha = bell * 0.72;
+        targetCtx.globalAlpha = bell * 0.70;
         targetCtx.drawImage(prismTmpBuf.canvas, 0, 0);
         targetCtx.restore();
       }
 
-      function evalAdsrStages(rawT) {
-        const masterAttack = quinticSmooth(Math.min(1, rawT / 0.62));
-        const preWave = Math.sin(Math.pow(rawT, 0.85) * Math.PI);
-        const preGhost = masterAttack * preWave;
-        const trueBody = quinticSmooth(Math.max(0, (rawT - 0.16) / 0.84));
-        return { masterAttack, preGhost, trueBody };
+      function evaluateGrainWindow(voice, nowMs) {
+        const age = nowMs - voice.bornMs;
+        if (age <= 0) return { alive: true, attackU: 0, preGhost: 0, trueBody: 0 };
+
+        if (nowMs >= voice.releaseStartMs) {
+          const relP = (nowMs - voice.releaseStartMs) / voice.releaseMs;
+          if (relP >= 1) return { alive: false, attackU: 1, preGhost: 0, trueBody: 0 };
+        }
+
+        let attackU = 1.0;
+        let preGhost = 0.0;
+        let attackBody = 1.0;
+
+        if (age < voice.attackMs) {
+          attackU = age / voice.attackMs;
+          const masterAtt = quinticSmooth(Math.min(1, attackU / 0.64));
+          preGhost = masterAtt * Math.sin(Math.pow(attackU, 0.85) * Math.PI);
+          attackBody = quinticSmooth(Math.max(0, (attackU - 0.16) / 0.84));
+        }
+
+        let releaseGain = 1.0;
+        if (nowMs > voice.releaseStartMs) {
+          const relP = Math.min(1, (nowMs - voice.releaseStartMs) / voice.releaseMs);
+          releaseGain = 1.0 - quinticSmooth(relP);
+        }
+
+        const qf = voice.quickFade;
+        if (qf < 0.003) return { alive: false, attackU: 1, preGhost: 0, trueBody: 0 };
+
+        return {
+          alive: true,
+          attackU,
+          preGhost: preGhost * releaseGain * qf,
+          trueBody: attackBody * releaseGain * qf
+        };
       }
 
       /* =========================================================================
-         5 ADSR DARKROOM / SYNTH EMERGENCE STYLES (CONTINUOUS COLOR, ZERO JUMPS)
+         POLYPHONIC GRANULAR CLOUD SYNTHESIS PER DECK (2-4 OVERLAPPING GRAINS)
          ========================================================================= */
-      function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs) {
+      const MAX_VOICES_PER_DECK = 4;
+
+      function renderDeckSynthesis(deck, fgTargetBuf, tailTargetBuf, nowMs, timeScale) {
         const fgCtx = fgTargetBuf.ctx;
         const tailCtx = tailTargetBuf.ctx;
         fgCtx.clearRect(0, 0, procW, procH);
         tailCtx.clearRect(0, 0, procW, procH);
 
-        if (!deck.current) return;
+        if (deck.voices.length === 0) return;
 
-        if (deck.morphProgress < 1 && deck.morphDurationMs > 1) {
-          const rawT = Math.min(1, Math.max(0, (nowMs - deck.morphStartMs) / deck.morphDurationMs));
-          deck.morphProgress = rawT;
-
-          if (rawT < 1) {
-            const { masterAttack, preGhost, trueBody } = evalAdsrStages(rawT);
-            const style = deck.morphStyle || 'cyanotypeDevelop';
-            const hasPrev = Boolean(deck.prev);
-
-            const wCtx = workCurBuf.ctx;
-            wCtx.clearRect(0, 0, procW, procH);
-            drawAnchoredCoverPan(wCtx, deck.current, procW, procH, 1, nowMs);
-
-            if (hasPrev) {
-              const releaseAlpha = Math.pow(1 - quinticSmooth(rawT), 0.68);
-              if (releaseAlpha > 0.003) {
-                drawAnchoredCoverPan(fgCtx, deck.prev, procW, procH, releaseAlpha, nowMs);
-              }
-            }
-
-            if (style === 'cyanotypeDevelop') {
-              if (preGhost > 0.006) {
-                const pCtx = prismTmpBuf.ctx;
-                pCtx.globalCompositeOperation = 'source-over';
-                pCtx.fillStyle = '#000000';
-                pCtx.fillRect(0, 0, procW, procH);
-                pCtx.drawImage(workCurBuf.canvas, 0, 0);
-                pCtx.globalCompositeOperation = 'multiply';
-                pCtx.fillStyle = '#00e8ff';
-                pCtx.fillRect(0, 0, procW, procH);
-
-                fgCtx.save();
-                fgCtx.globalCompositeOperation = 'screen';
-                fgCtx.globalAlpha = preGhost * 0.86;
-                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
-                fgCtx.restore();
-              }
-              if (trueBody > 0.003) {
-                fgCtx.globalAlpha = trueBody;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.globalAlpha = 1;
-              }
-            } else if (style === 'inverseNegative') {
-              if (preGhost > 0.006) {
-                if (hasPrev) {
-                  drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.78, 'difference', 'hsl(192, 90%, 58%)');
-                  fgCtx.save();
-                  fgCtx.globalCompositeOperation = 'exclusion';
-                  fgCtx.globalAlpha = preGhost * 0.44;
-                  fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                  fgCtx.restore();
-                } else {
-                  const pCtx = prismTmpBuf.ctx;
-                  pCtx.globalCompositeOperation = 'source-over';
-                  pCtx.fillStyle = '#18a8c8';
-                  pCtx.fillRect(0, 0, procW, procH);
-                  pCtx.globalCompositeOperation = 'difference';
-                  pCtx.drawImage(workCurBuf.canvas, 0, 0);
-
-                  fgCtx.save();
-                  fgCtx.globalCompositeOperation = 'screen';
-                  fgCtx.globalAlpha = preGhost * 0.80;
-                  fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
-                  fgCtx.restore();
-                }
-              }
-              if (trueBody > 0.003) {
-                fgCtx.globalAlpha = trueBody * trueBody;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.globalAlpha = 1;
-              }
-            } else if (style === 'psychedelicAcid') {
-              if (preGhost > 0.006) {
-                // Slow gentle 110-deg color glide across 12s morph (no rapid rainbow strobe!)
-                const hue1 = (rawT * 110 + 180) % 360;
-                const hue2 = (hue1 + 125) % 360;
-                if (hasPrev) {
-                  drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, preGhost * 0.45, 'source-over', `hsl(${hue1.toFixed(1)}, 88%, 55%)`);
-                }
-                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.78, 'screen', `hsl(${hue2.toFixed(1)}, 92%, 58%)`);
-              }
-              if (trueBody > 0.003) {
-                fgCtx.globalAlpha = trueBody;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.globalAlpha = 1;
-              }
-            } else if (style === 'prismaticRgb') {
-              if (preGhost > 0.006) {
-                drawPrismaticWave(fgCtx, deck.current, procW, procH, preGhost, nowMs);
-              }
-              if (trueBody > 0.003) {
-                fgCtx.globalAlpha = trueBody;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.globalAlpha = 1;
-              }
-            } else {
-              // 5. AMBER-VIOLET HALIDE DEVELOP: continuous smooth HSL glide from violet (292°) -> warm amber (36°) with ZERO hard switch!
-              if (preGhost > 0.006) {
-                const halideHue = (292 + quinticSmooth(rawT) * 104) % 360;
-                const pCtx = prismTmpBuf.ctx;
-                pCtx.globalCompositeOperation = 'source-over';
-                pCtx.fillStyle = '#000000';
-                pCtx.fillRect(0, 0, procW, procH);
-                pCtx.drawImage(workCurBuf.canvas, 0, 0);
-                pCtx.globalCompositeOperation = 'multiply';
-                pCtx.fillStyle = `hsl(${halideHue.toFixed(1)}, 92%, 58%)`;
-                pCtx.fillRect(0, 0, procW, procH);
-
-                fgCtx.save();
-                fgCtx.globalCompositeOperation = 'screen';
-                fgCtx.globalAlpha = preGhost * 0.82;
-                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
-                fgCtx.restore();
-              }
-              if (trueBody > 0.003) {
-                fgCtx.globalAlpha = trueBody;
-                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
-                fgCtx.globalAlpha = 1;
-              }
-            }
-
-            if (hasPrev) {
-              const tailPersistence = Math.pow(1 - rawT, 0.44);
-              drawAnchoredCoverPan(tailCtx, deck.prev, procW, procH, tailPersistence * 0.86, nowMs);
-            }
-            tailCtx.save();
-            tailCtx.globalCompositeOperation = 'screen';
-            tailCtx.globalAlpha = masterAttack * (0.35 * preGhost + 0.65 * trueBody) * 0.86;
-            tailCtx.drawImage(workCurBuf.canvas, 0, 0);
-            tailCtx.restore();
-            return;
+        if (deck.voices.length > MAX_VOICES_PER_DECK) {
+          const surplus = deck.voices.length - MAX_VOICES_PER_DECK;
+          for (let i = 0; i < surplus; i++) {
+            deck.voices[i].quickFade *= Math.pow(0.955, timeScale);
           }
-
-          if (deck.prev) {
-            releaseAnchoredFrame(deck.prev);
-            deck.prev = null;
-          }
-          deck.morphProgress = 1;
         }
 
-        drawAnchoredCoverPan(fgCtx, deck.current, procW, procH, 1, nowMs);
-        tailCtx.drawImage(fgTargetBuf.canvas, 0, 0);
+        const activeStates = [];
+        let totalBodyEnergy = 0;
+        for (let i = 0; i < deck.voices.length; i++) {
+          const v = deck.voices[i];
+          const win = evaluateGrainWindow(v, nowMs);
+          if (!win.alive) {
+            releaseAnchoredFrame(v);
+            deck.voices.splice(i, 1);
+            i--;
+            continue;
+          }
+          totalBodyEnergy += win.trueBody;
+          activeStates.push({ voice: v, ...win });
+        }
+
+        if (activeStates.length === 0) return;
+
+        const energyNorm = 1.0 / Math.max(1.0, Math.pow(totalBodyEnergy, 0.56));
+        let hasFoundation = false;
+
+        for (let idx = 0; idx < activeStates.length; idx++) {
+          const st = activeStates[idx];
+          const v = st.voice;
+          const preGhost = st.preGhost * energyNorm;
+          const bodyWeight = st.trueBody * energyNorm;
+
+          if (preGhost <= 0.003 && bodyWeight <= 0.003) continue;
+
+          const wCtx = workCurBuf.ctx;
+          wCtx.clearRect(0, 0, procW, procH);
+          drawAnchoredCoverPan(wCtx, v, procW, procH, 1, nowMs);
+
+          if (preGhost > 0.005) {
+            const style = v.style;
+            const rawT = st.attackU;
+            if (style === 'cyanotypeDevelop') {
+              const pCtx = prismTmpBuf.ctx;
+              pCtx.globalCompositeOperation = 'source-over';
+              pCtx.fillStyle = '#000000';
+              pCtx.fillRect(0, 0, procW, procH);
+              pCtx.drawImage(workCurBuf.canvas, 0, 0);
+              pCtx.globalCompositeOperation = 'multiply';
+              pCtx.fillStyle = '#00e8ff';
+              pCtx.fillRect(0, 0, procW, procH);
+
+              fgCtx.save();
+              fgCtx.globalCompositeOperation = 'screen';
+              fgCtx.globalAlpha = preGhost * 0.84;
+              fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+              fgCtx.restore();
+            } else if (style === 'inverseNegative') {
+              if (hasFoundation) {
+                drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.74, 'difference', 'hsl(192, 90%, 58%)');
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'exclusion';
+                fgCtx.globalAlpha = preGhost * 0.42;
+                fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+                fgCtx.restore();
+              } else {
+                const pCtx = prismTmpBuf.ctx;
+                pCtx.globalCompositeOperation = 'source-over';
+                pCtx.fillStyle = '#18a8c8';
+                pCtx.fillRect(0, 0, procW, procH);
+                pCtx.globalCompositeOperation = 'difference';
+                pCtx.drawImage(workCurBuf.canvas, 0, 0);
+
+                fgCtx.save();
+                fgCtx.globalCompositeOperation = 'screen';
+                fgCtx.globalAlpha = preGhost * 0.78;
+                fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+                fgCtx.restore();
+              }
+            } else if (style === 'psychedelicAcid') {
+              const hue1 = (rawT * 110 + 180) % 360;
+              const hue2 = (hue1 + 125) % 360;
+              if (hasFoundation) {
+                drawTintedLayer(fgCtx, fgTargetBuf.canvas, procW, procH, preGhost * 0.40, 'source-over', `hsl(${hue1.toFixed(1)}, 88%, 55%)`);
+              }
+              drawTintedLayer(fgCtx, workCurBuf.canvas, procW, procH, preGhost * 0.76, 'screen', `hsl(${hue2.toFixed(1)}, 92%, 58%)`);
+            } else if (style === 'prismaticRgb') {
+              drawPrismaticWave(fgCtx, v, procW, procH, preGhost, nowMs);
+            } else {
+              const halideHue = (292 + quinticSmooth(rawT) * 104) % 360;
+              const pCtx = prismTmpBuf.ctx;
+              pCtx.globalCompositeOperation = 'source-over';
+              pCtx.fillStyle = '#000000';
+              pCtx.fillRect(0, 0, procW, procH);
+              pCtx.drawImage(workCurBuf.canvas, 0, 0);
+              pCtx.globalCompositeOperation = 'multiply';
+              pCtx.fillStyle = `hsl(${halideHue.toFixed(1)}, 92%, 58%)`;
+              pCtx.fillRect(0, 0, procW, procH);
+
+              fgCtx.save();
+              fgCtx.globalCompositeOperation = 'screen';
+              fgCtx.globalAlpha = preGhost * 0.80;
+              fgCtx.drawImage(prismTmpBuf.canvas, 0, 0);
+              fgCtx.restore();
+            }
+          }
+
+          if (bodyWeight > 0.003) {
+            if (!hasFoundation) {
+              fgCtx.globalCompositeOperation = 'source-over';
+              fgCtx.globalAlpha = Math.min(1, bodyWeight * 1.08);
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+              fgCtx.globalAlpha = 1;
+              hasFoundation = true;
+            } else {
+              fgCtx.globalCompositeOperation = 'source-over';
+              fgCtx.globalAlpha = bodyWeight * 0.58;
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+
+              fgCtx.save();
+              fgCtx.globalCompositeOperation = v.weaveOp;
+              fgCtx.globalAlpha = bodyWeight * 0.46;
+              fgCtx.drawImage(workCurBuf.canvas, 0, 0);
+              fgCtx.restore();
+              fgCtx.globalAlpha = 1;
+            }
+          }
+
+          const tailAlpha = Math.min(0.88, (preGhost * 0.42 + bodyWeight * 0.68));
+          if (tailAlpha > 0.004) {
+            tailCtx.save();
+            tailCtx.globalCompositeOperation = idx === 0 ? 'source-over' : 'screen';
+            tailCtx.globalAlpha = tailAlpha;
+            tailCtx.drawImage(workCurBuf.canvas, 0, 0);
+            tailCtx.restore();
+          }
+        }
       }
 
       /* =========================================================================
-         GPU-PURE BORDERLESS MASTER MIXER (ULTRA-SLOW AMBIENT COLOR BREATHING)
+         100% CONTINUOUS GRANULAR MASTER SYNTHESIZER (ZERO DISCRETE MODE SWITCHES!)
          ========================================================================= */
-      const SHOWCASE_MODES = [
-        'psychedelicBloom',
-        'pureDissolve',
-        'prismaticAura',
-        'pureDissolve',
-        'solarizedPhase'
-      ];
-
-      const MODE_DELAY_WEIGHT = {
-        psychedelicBloom: 0.90,
-        pureDissolve: 0.22,
-        prismaticAura: 0.82,
-        solarizedPhase: 0.50
-      };
-
-      let currentModeIdx = randInt(0, SHOWCASE_MODES.length - 1);
-      let prevModeIdx = currentModeIdx;
-      let modeTransitionStartMs = 0;
-      const MODE_TRANSITION_MS = 12500;
-      let nextModeSwitchMs = randInt(23000, 31000);
+      const phaseSeed1 = Math.random() * TAU;
+      const phaseSeed2 = Math.random() * TAU;
+      const phaseSeed3 = Math.random() * TAU;
       let smoothedSubPunch = 0;
+
+      function renderContinuousGranularMaster(mix, abstractMorph, dreamWeave, elapsedSec, outFgCtx, outSeedCtx) {
+        outFgCtx.clearRect(0, 0, procW, procH);
+        outSeedCtx.fillStyle = '#000000';
+        outSeedCtx.fillRect(0, 0, procW, procH);
+
+        const cA = deckABuf.canvas;
+        const cB = deckBBuf.canvas;
+        const tA = deckATailBuf.canvas;
+        const tB = deckBTailBuf.canvas;
+
+        const sCurve = quinticSmooth(mix);
+        const bell = Math.sin(mix * Math.PI);
+
+        const weightA = Math.pow(1 - sCurve, 0.72);
+        const weightB = Math.pow(sCurve, 0.78);
+
+        if (weightA > 0.003) {
+          outFgCtx.globalCompositeOperation = 'source-over';
+          outFgCtx.globalAlpha = weightA;
+          outFgCtx.drawImage(cA, 0, 0);
+        }
+        if (weightB > 0.003) {
+          outFgCtx.globalCompositeOperation = 'source-over';
+          outFgCtx.globalAlpha = weightB * 0.82;
+          outFgCtx.drawImage(cB, 0, 0);
+        }
+        outFgCtx.globalAlpha = 1;
+
+        const challenger = sCurve < 0.5 ? cB : cA;
+        const weaveAlpha = bell * (0.34 + 0.34 * dreamWeave);
+        if (weaveAlpha > 0.005) {
+          outFgCtx.save();
+          outFgCtx.globalCompositeOperation = 'soft-light';
+          outFgCtx.globalAlpha = weaveAlpha;
+          outFgCtx.drawImage(challenger, 0, 0);
+          outFgCtx.restore();
+        }
+
+        const hue1 = ((elapsedSec * 4.2 + phaseSeed1 * 30) % 360 + 360) % 360;
+        const hue2 = (hue1 + 145) % 360;
+        const bloomAlpha = bell * (0.14 + 0.34 * dreamWeave * (0.5 + 0.5 * abstractMorph));
+        if (bloomAlpha > 0.006) {
+          drawTintedLayer(outFgCtx, challenger, procW, procH, bloomAlpha, 'screen', `hsl(${hue1.toFixed(1)}, 90%, 56%)`);
+        }
+
+        const abstractBell = Math.pow(abstractMorph, 1.35);
+        if (abstractBell > 0.008) {
+          const solHue = ((elapsedSec * 3.6 + 120) % 360 + 360) % 360;
+          drawTintedLayer(outFgCtx, challenger, procW, procH, abstractBell * (0.24 + 0.38 * bell), 'difference', `hsl(${solHue.toFixed(1)}, 86%, 55%)`);
+          outFgCtx.save();
+          outFgCtx.globalCompositeOperation = 'exclusion';
+          outFgCtx.globalAlpha = abstractBell * (0.16 + 0.24 * bell);
+          outFgCtx.drawImage(challenger, 0, 0);
+          outFgCtx.globalCompositeOperation = 'color-dodge';
+          outFgCtx.globalAlpha = abstractBell * bell * 0.20;
+          outFgCtx.drawImage(challenger, 0, 0);
+          outFgCtx.restore();
+        }
+        outFgCtx.globalAlpha = 1;
+
+        outSeedCtx.globalCompositeOperation = 'source-over';
+        outSeedCtx.globalAlpha = 0.52 + 0.32 * (1 - sCurve);
+        outSeedCtx.drawImage(tA, 0, 0);
+
+        outSeedCtx.globalCompositeOperation = 'screen';
+        outSeedCtx.globalAlpha = 0.52 + 0.32 * sCurve;
+        outSeedCtx.drawImage(tB, 0, 0);
+
+        if (abstractBell > 0.01) {
+          outSeedCtx.globalCompositeOperation = 'exclusion';
+          outSeedCtx.globalAlpha = abstractBell * 0.36;
+          outSeedCtx.drawImage(sCurve < 0.5 ? tB : tA, 0, 0);
+        }
+
+        const seedTintAlpha = 0.14 + 0.30 * abstractMorph;
+        outSeedCtx.globalCompositeOperation = 'color';
+        outSeedCtx.globalAlpha = seedTintAlpha;
+        outSeedCtx.fillStyle = `hsl(${hue2.toFixed(1)}, 86%, 54%)`;
+        outSeedCtx.fillRect(0, 0, procW, procH);
+        outSeedCtx.globalCompositeOperation = 'source-over';
+        outSeedCtx.globalAlpha = 1;
+      }
 
       /* =========================================================================
          PERIODIC ~40s VIDEO FEEDBACK SWELL ENGINE (FIXED SMOOTH CHRONO TAPS!)
@@ -1850,117 +1980,6 @@
         }
       }
 
-      function renderMixModePair(modeName, mix, elapsedSec, outFgCtx, outSeedCtx) {
-        outFgCtx.clearRect(0, 0, procW, procH);
-        outSeedCtx.fillStyle = '#000000';
-        outSeedCtx.fillRect(0, 0, procW, procH);
-
-        const cA = deckABuf.canvas;
-        const cB = deckBBuf.canvas;
-        const tA = deckATailBuf.canvas;
-        const tB = deckBTailBuf.canvas;
-        const sCurve = quinticSmooth(mix);
-        const bell = Math.sin(mix * Math.PI);
-
-        if (modeName === 'pureDissolve') {
-          if (1 - sCurve > 0.004) {
-            outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.78);
-            outFgCtx.drawImage(cA, 0, 0);
-          }
-          if (sCurve > 0.004) {
-            outFgCtx.globalAlpha = sCurve;
-            outFgCtx.drawImage(cB, 0, 0);
-          }
-          outFgCtx.globalAlpha = 1;
-
-          outSeedCtx.globalAlpha = 0.45 * (1 - sCurve);
-          outSeedCtx.drawImage(tA, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'screen';
-          outSeedCtx.globalAlpha = 0.45 * sCurve;
-          outSeedCtx.drawImage(tB, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'source-over';
-          outSeedCtx.globalAlpha = 1;
-        } else if (modeName === 'psychedelicBloom') {
-          // Ultra-slow color rotation (~75s per full cycle instead of 15s!)
-          const hue1 = ((elapsedSec * 4.8) % 360 + 360) % 360;
-          const hue2 = (hue1 + 145) % 360;
-          if (1 - sCurve > 0.004) {
-            outFgCtx.globalAlpha = 1 - sCurve;
-            outFgCtx.drawImage(cA, 0, 0);
-          }
-          if (sCurve > 0.004) {
-            outFgCtx.globalAlpha = sCurve;
-            outFgCtx.drawImage(cB, 0, 0);
-          }
-          if (bell > 0.01) {
-            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.52, 'screen', `hsl(${hue1.toFixed(1)}, 92%, 56%)`);
-          }
-          outFgCtx.globalAlpha = 1;
-
-          outSeedCtx.globalAlpha = 0.85 * (1 - sCurve) + 0.25;
-          outSeedCtx.drawImage(tB, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'screen';
-          outSeedCtx.globalAlpha = 0.85 * sCurve + 0.25;
-          outSeedCtx.drawImage(tA, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'color';
-          outSeedCtx.globalAlpha = 0.42;
-          outSeedCtx.fillStyle = `hsl(${hue2.toFixed(1)}, 88%, 55%)`;
-          outSeedCtx.fillRect(0, 0, procW, procH);
-          outSeedCtx.globalCompositeOperation = 'source-over';
-          outSeedCtx.globalAlpha = 1;
-        } else if (modeName === 'prismaticAura') {
-          const hueA = ((elapsedSec * 3.9) % 360 + 360) % 360;
-          if (1 - sCurve > 0.004) {
-            outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.75);
-            outFgCtx.drawImage(cA, 0, 0);
-          }
-          if (sCurve > 0.004) {
-            outFgCtx.globalAlpha = Math.pow(sCurve, 0.75);
-            outFgCtx.drawImage(cB, 0, 0);
-          }
-          if (bell > 0.01) {
-            drawTintedLayer(outFgCtx, sCurve < 0.5 ? cB : cA, procW, procH, bell * 0.34, 'color-dodge', `hsl(${hueA.toFixed(1)}, 90%, 58%)`);
-          }
-          outFgCtx.globalAlpha = 1;
-
-          outSeedCtx.globalAlpha = 0.75;
-          outSeedCtx.drawImage(tA, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'screen';
-          outSeedCtx.globalAlpha = 0.75;
-          outSeedCtx.drawImage(tB, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'source-over';
-          outSeedCtx.globalAlpha = 1;
-        } else {
-          if (1 - sCurve > 0.004) {
-            outFgCtx.globalAlpha = Math.pow(1 - sCurve, 0.72);
-            outFgCtx.drawImage(cA, 0, 0);
-          }
-          if (sCurve > 0.004) {
-            outFgCtx.globalAlpha = Math.pow(sCurve, 0.72);
-            outFgCtx.drawImage(cB, 0, 0);
-          }
-          if (bell > 0.01) {
-            const challenger = mix < 0.5 ? cB : cA;
-            const solHue = ((elapsedSec * 4.2 + 120) % 360 + 360) % 360;
-            drawTintedLayer(outFgCtx, challenger, procW, procH, bell * 0.70, 'difference', `hsl(${solHue.toFixed(1)}, 86%, 55%)`);
-            outFgCtx.save();
-            outFgCtx.globalCompositeOperation = 'exclusion';
-            outFgCtx.globalAlpha = bell * 0.36;
-            outFgCtx.drawImage(challenger, 0, 0);
-            outFgCtx.restore();
-          }
-          outFgCtx.globalAlpha = 1;
-
-          outSeedCtx.globalAlpha = 0.55;
-          outSeedCtx.drawImage(tA, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'exclusion';
-          outSeedCtx.globalAlpha = 0.55;
-          outSeedCtx.drawImage(tB, 0, 0);
-          outSeedCtx.globalCompositeOperation = 'source-over';
-          outSeedCtx.globalAlpha = 1;
-        }
-      }
-
       /* =========================================================================
          BORDERLESS EXPANDING CHRONO-RGB RING BUFFER (NO INTEGER TAP JUMPS!)
          ========================================================================= */
@@ -1979,13 +1998,11 @@
       function stepRingBuffer(delayWaveWeight, timeScale) {
         const swellEnv = feedbackSwell.env;
         const flavor = SWELL_FLAVORS[feedbackSwell.flavorIdx];
-        // FIXED constant PARAMS.chronoRGB (removed `+ swellEnv * 5` so tap indices NEVER jump discretely by integer frames!)
         const [tapR, tapG, tapB] = computeChronoTaps(PARAMS.delayTime, PARAMS.chronoRGB);
         const idxR = (ringWriteIdx - tapR + RING_SIZE) % RING_SIZE;
         const idxG = (ringWriteIdx - tapG + RING_SIZE) % RING_SIZE;
         const idxB = (ringWriteIdx - tapB + RING_SIZE) % RING_SIZE;
 
-        // Always draw base RGB, then smoothly crossfade swell palette on top from alpha 0.000 -> 1.000 (zero threshold pop!)
         chRBuf.ctx.globalCompositeOperation = 'source-over';
         chRBuf.ctx.drawImage(ringBuffer[idxR].canvas, 0, 0);
         chRBuf.ctx.globalCompositeOperation = 'multiply';
@@ -2110,7 +2127,7 @@
       }
 
       /* =========================================================================
-         MAIN AUTOPILOT & ULTRA-CALM MEDITATIVE VSYNC LOOP (ZERO FAST LFOs!)
+         MAIN AUTOPILOT & CONTINUOUS GRANULAR SYNTHESIS VSYNC LOOP
          ========================================================================= */
       let lastRafTimestamp = null;
       let smoothDtMs = 16.667;
@@ -2131,13 +2148,13 @@
         smoothDtMs += (validDt - smoothDtMs) * 0.06;
         engineClockMs += validDt;
         const tNow = engineClockMs;
+        const timeScale = Math.max(0.4, Math.min(1.6, smoothDtMs / STEP_MS));
 
         maintainDeckQueue(deckA);
         maintainDeckQueue(deckB);
         updateAudioAnalysis(nowMs);
         updateFeedbackSwell(tNow);
 
-        // Ultra-soft viscous audio envelopes (zero jumps or beat-snaps!)
         smoothedSubPunch += (audioState.subPunch - smoothedSubPunch) * 0.035;
 
         const rawAudioReactive = (
@@ -2148,8 +2165,8 @@
         ) * PARAMS.audioGlitchAtten;
         smoothedAudioDrive += (rawAudioReactive - smoothedAudioDrive) * 0.035;
 
-        const hasA = deckA.current !== null;
-        const hasB = deckB.current !== null;
+        const hasA = deckA.voices.length > 0;
+        const hasB = deckB.voices.length > 0;
 
         if (!hasA && !hasB) {
           mainCtx.fillStyle = '#000000';
@@ -2157,7 +2174,6 @@
           return;
         }
 
-        // Pure unhurried timer-driven transitions (removed sudden kickTrigger cuts!)
         if (hasA && tNow - deckA.lastSwitchMs >= deckA.nextSwitchDelayMs) {
           advanceDeckFrame(deckA, tNow);
         }
@@ -2165,59 +2181,24 @@
           advanceDeckFrame(deckB, tNow);
         }
 
-        if (hasA && hasB && tNow >= nextModeSwitchMs) {
-          prevModeIdx = currentModeIdx;
-          currentModeIdx = (currentModeIdx + 1) % SHOWCASE_MODES.length;
-          modeTransitionStartMs = tNow;
-          nextModeSwitchMs = tNow + randInt(23000, 31000);
-        }
+        renderDeckSynthesis(deckA, deckABuf, deckATailBuf, tNow, timeScale);
+        renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, tNow, timeScale);
 
-        renderDeckSynthesis(deckA, deckABuf, deckATailBuf, tNow);
-        renderDeckSynthesis(deckB, deckBBuf, deckBTailBuf, tNow);
-
-        // Ultra-slow meditative crossfader (~58s full cycle)
         const elapsedSec = tNow * 0.001;
-        let crossfader = 0.5 + 0.42 * Math.sin(elapsedSec * (TAU / 58.0) - Math.PI * 0.35);
+
+        let crossfader = 0.5 + 0.30 * Math.sin(elapsedSec * (TAU / 58.0) - Math.PI * 0.35);
         if (hasA && !hasB) crossfader = 0;
         else if (!hasA && hasB) crossfader = 1;
 
-        const currentModeName = SHOWCASE_MODES[currentModeIdx];
-        renderMixModePair(currentModeName, crossfader, elapsedSec, fgBuf.ctx, seedBuf.ctx);
+        const dreamWeave = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 79.0) + phaseSeed2);
+        const abstractMorph = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 107.0) + phaseSeed3);
 
-        let baseDelayWeight = MODE_DELAY_WEIGHT[currentModeName] ?? 1.0;
+        renderContinuousGranularMaster(crossfader, abstractMorph, dreamWeave, elapsedSec, fgBuf.ctx, seedBuf.ctx);
 
-        if (prevModeIdx !== currentModeIdx) {
-          const rawBlend = Math.min(1, Math.max(0, (tNow - modeTransitionStartMs) / MODE_TRANSITION_MS));
-          const blendT = quinticSmooth(rawBlend);
-          const prevModeName = SHOWCASE_MODES[prevModeIdx];
-          const prevWeight = MODE_DELAY_WEIGHT[prevModeName] ?? 1.0;
-          baseDelayWeight = prevWeight + (baseDelayWeight - prevWeight) * blendT;
-
-          if (rawBlend < 1) {
-            renderMixModePair(prevModeName, crossfader, elapsedSec, prevFgBuf.ctx, prevSeedBuf.ctx);
-
-            fgBuf.ctx.save();
-            fgBuf.ctx.globalCompositeOperation = 'destination-out';
-            fgBuf.ctx.fillStyle = `rgba(0,0,0,${1 - blendT})`;
-            fgBuf.ctx.fillRect(0, 0, procW, procH);
-            fgBuf.ctx.globalCompositeOperation = 'destination-over';
-            fgBuf.ctx.globalAlpha = 1 - blendT;
-            fgBuf.ctx.drawImage(prevFgBuf.canvas, 0, 0);
-            fgBuf.ctx.restore();
-
-            seedBuf.ctx.save();
-            seedBuf.ctx.globalAlpha = 1 - blendT;
-            seedBuf.ctx.drawImage(prevSeedBuf.canvas, 0, 0);
-            seedBuf.ctx.restore();
-          } else {
-            prevModeIdx = currentModeIdx;
-          }
-        }
-
+        const baseDelayWeight = 0.30 + 0.58 * Math.pow(abstractMorph, 1.15);
         const swellEnv = feedbackSwell.env;
         const activeDelayWeight = baseDelayWeight + (1.0 - baseDelayWeight) * swellEnv;
 
-        const timeScale = Math.max(0.4, Math.min(1.6, smoothDtMs / STEP_MS));
         stepRingBuffer(activeDelayWeight, timeScale);
 
         const cCtx = compBuf.ctx;
@@ -2225,12 +2206,12 @@
         cCtx.fillStyle = '#000000';
         cCtx.fillRect(0, 0, procW, procH);
 
-        cCtx.globalAlpha = Math.min(1, 0.20 + 0.80 * activeDelayWeight);
+        cCtx.globalAlpha = Math.min(1, 0.22 + 0.78 * activeDelayWeight);
         cCtx.drawImage(feedbackStepBuf.canvas, 0, 0);
         cCtx.globalAlpha = 1;
 
-        const baseFg = PARAMS.foregroundClarity + (0.90 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
-        const dynForeground = baseFg * (1 - swellEnv * 0.32);
+        const baseFg = PARAMS.foregroundClarity + (0.86 - PARAMS.foregroundClarity) * (1 - activeDelayWeight);
+        const dynForeground = baseFg * (1 - swellEnv * 0.30 - abstractMorph * 0.14);
         if (dynForeground > 0.005) {
           cCtx.globalAlpha = dynForeground;
           cCtx.drawImage(fgBuf.canvas, 0, 0);
@@ -2238,7 +2219,7 @@
         }
 
         /* =====================================================================
-           ULTRA-SLOW TIDAL LFOs (67s, 97s, 131s) — ZERO WOBBLE, ZERO FLICKER!
+           ULTRA-SLOW TIDAL LFOs + UNIFYING SILVER-HALIDE EMULSION GRAIN
            ===================================================================== */
         const lfo67 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 67.0));
         const lfo97 = 0.5 + 0.5 * Math.sin(elapsedSec * (TAU / 97.0) + 1.4);
@@ -2246,7 +2227,7 @@
 
         const modDrive = Math.min(1.0, PARAMS.manualGlitchBase + smoothedAudioDrive + swellEnv * 0.12);
 
-        // 1. Liquid Analog Motion Trail / Smear (~78s & ~105s tidal periods — zero rapid sway!)
+        // 1. Liquid Analog Motion Trail / Smear
         const smearEnv = modDrive * (0.30 + 0.70 * lfo97);
         if (smearEnv > 0.005) {
           const sCtx = smearBuf.ctx;
@@ -2270,7 +2251,20 @@
           cCtx.restore();
         }
 
-        // 2. Imperceptibly Slow Optical Prism RGB Dispersion (~83s & ~109s cycle — zero camera shake!)
+        // 1B. Internal Emulsion Binding Pass (bakes organic halide grain into composite before RGB prism!)
+        if (procGrainPatterns.length > 1) {
+          const bindX = ((elapsedSec * 2.6) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+          const bindY = ((elapsedSec * 1.9) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+          cCtx.save();
+          cCtx.globalCompositeOperation = 'soft-light';
+          cCtx.globalAlpha = 0.13 + lfo131 * 0.03;
+          cCtx.translate(-bindX, -bindY);
+          cCtx.fillStyle = procGrainPatterns[1];
+          cCtx.fillRect(0, 0, procW + GRAIN_SIZE, procH + GRAIN_SIZE);
+          cCtx.restore();
+        }
+
+        // 2. Imperceptibly Slow Optical Prism RGB Dispersion
         const rgbShift = (0.45 + lfo67 * 1.65) * (0.38 + modDrive * 1.35);
         const sx = rgbShift * Math.cos(elapsedSec * (TAU / 83.0));
         const sy = rgbShift * 0.45 * Math.sin(elapsedSec * (TAU / 109.0));
@@ -2308,25 +2302,38 @@
         mainCtx.globalCompositeOperation = 'source-over';
         mainCtx.drawImage(postBuf.canvas, 0, 0, viewW, viewH);
 
-        // 3. Soft Drifting Analog Film Texture (smooth continuous sub-pixel glide instead of 60Hz random white-noise strobe!)
-        if (grainPatterns.length > 0) {
-          const grainAlpha = 0.038 + lfo131 * 0.032 + modDrive * 0.035;
-          const gDriftX = ((elapsedSec * 7.5) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
-          const gDriftY = ((elapsedSec * 4.8) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+        // 3. Dual-Layer Counter-Drifting Silver-Halide Film Grain
+        if (mainGrainPatterns.length > 0) {
+          const baseGrainAlpha = 0.085 + lfo131 * 0.030 + modDrive * 0.035;
+          const g1X = ((elapsedSec * 3.8) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+          const g1Y = ((elapsedSec * 2.4) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+
           mainCtx.save();
           mainCtx.globalCompositeOperation = 'overlay';
-          mainCtx.globalAlpha = Math.min(0.11, grainAlpha);
-          mainCtx.translate(-gDriftX, -gDriftY);
-          mainCtx.fillStyle = grainPatterns[0];
+          mainCtx.globalAlpha = Math.min(0.15, baseGrainAlpha);
+          mainCtx.translate(-g1X, -g1Y);
+          mainCtx.fillStyle = mainGrainPatterns[0];
           mainCtx.fillRect(0, 0, viewW + GRAIN_SIZE, viewH + GRAIN_SIZE);
           mainCtx.restore();
+
+          if (mainGrainPatterns.length > 1) {
+            const g2X = (((-elapsedSec * 2.5) % GRAIN_SIZE) + GRAIN_SIZE) % GRAIN_SIZE;
+            const g2Y = ((elapsedSec * 3.1 + 97) % GRAIN_SIZE + GRAIN_SIZE) % GRAIN_SIZE;
+            mainCtx.save();
+            mainCtx.globalCompositeOperation = 'soft-light';
+            mainCtx.globalAlpha = Math.min(0.16, baseGrainAlpha * 1.10);
+            mainCtx.translate(-g2X, -g2Y);
+            mainCtx.fillStyle = mainGrainPatterns[1];
+            mainCtx.fillRect(0, 0, viewW + GRAIN_SIZE, viewH + GRAIN_SIZE);
+            mainCtx.restore();
+          }
         }
 
         // 4. CRT TV Raster
-        const crtAlpha = 0.42 + lfo131 * 0.16;
+        const crtAlpha = 0.40 + lfo131 * 0.15;
         mainCtx.save();
         mainCtx.globalCompositeOperation = 'source-over';
-        mainCtx.globalAlpha = Math.min(0.76, crtAlpha);
+        mainCtx.globalAlpha = Math.min(0.74, crtAlpha);
         mainCtx.drawImage(crtOverlay.canvas, 0, 0);
         mainCtx.restore();
       }
