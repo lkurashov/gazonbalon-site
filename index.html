@@ -448,7 +448,6 @@
         const lic = ((ext.LicenseShortName && ext.LicenseShortName.value) || '').trim();
         const copyright = ((ext.Copyrighted && ext.Copyrighted.value) || '').trim().toLowerCase();
         const usage = ((ext.UsageTerms && ext.UsageTerms.value) || '').trim();
-        // Reject any license requiring attribution, share-alike, non-commercial, or derivatives lock
         if (/\b(by|sa|nc|nd|gfdl|fair\s*use|non-free)\b/i.test(lic) || /\b(by|sa|nc|nd|gfdl)\b/i.test(usage)) {
           return false;
         }
@@ -458,12 +457,17 @@
         return false;
       }
 
+      const BAD_ARCHIVE_TITLE_RE = /\b(logo|emblem|insignia|patch|badge|seal|coat[_\s]of[_\s]arms|diagram|chart|graph|infographic|poster|stamp|signature|autograph|portrait[_\s]of|text|document|page[_\s]\d)\b/i;
+
       function extractWikimediaThumbs(data) {
         const pages = data && data.query && data.query.pages;
         if (!pages) return [];
         const out = [];
         for (const key of Object.keys(pages)) {
-          const info = pages[key] && pages[key].imageinfo && pages[key].imageinfo[0];
+          const pageObj = pages[key];
+          const title = (pageObj && pageObj.title) || '';
+          if (BAD_ARCHIVE_TITLE_RE.test(title)) continue;
+          const info = pageObj && pageObj.imageinfo && pageObj.imageinfo[0];
           if (!info) continue;
           if (!isStrictPublicDomainMeta(info.extmetadata)) continue;
           const mime = (info.mime || '').toLowerCase();
@@ -476,22 +480,110 @@
         return shuffleArray(out);
       }
 
-      // Take a small random sample (max 2-3 URLs) per API batch so no single museum or batch monopolizes the queue!
       function takeRandomSubset(arr, maxItems = 3) {
         if (!Array.isArray(arr) || arr.length === 0) return [];
         const copy = shuffleArray([...arr]);
         return copy.slice(0, maxItems);
       }
 
-      // CirrusSearch filter: restricts search on Wikimedia server-side to CC0 (Q6938433) or Public Domain
-      const WIKI_PD_FILTER = 'filetype:bitmap (haswbstatement:P275=Q6938433 OR incategory:"CC-Zero" OR incategory:"PD-old-100" OR incategory:"PD-Japan" OR incategory:"PD-China" OR incategory:"PD-India" OR incategory:"PD-Art_(PD-old-100)" OR incategory:"PD-USGov") ';
+      // CirrusSearch filter: restricts search on Wikimedia server-side to CC0 or Public Domain (including PD-Russia / PD-Russia-1996)
+      const WIKI_PD_FILTER = 'filetype:bitmap (haswbstatement:P275=Q6938433 OR incategory:"CC-Zero" OR incategory:"PD-old-100" OR incategory:"PD-Russia" OR incategory:"PD-Russia-1996" OR incategory:"PD-RusEmpire" OR incategory:"PD-Japan" OR incategory:"PD-China" OR incategory:"PD-India" OR incategory:"PD-Art_(PD-old-100)" OR incategory:"PD-USGov") ';
 
       /* =========================================================================
-         POOL 1: WORLD PHOTOGRAPHY, SACRED ARCHITECTURE & EXPEDITION ARCHIVES (CC0 / PD)
-         Balanced across Japan, China, India, Southeast Asia, Middle East, Africa & Nature
+         POOL 1: WORLD & RUSSIAN PHOTOGRAPHY, ARCHITECTURE & EXPEDITION ARCHIVES
+         (Prokudin-Gorsky, Old Russian Wooden & Stone Architecture, Asia, East, Biomes)
+         100% CC0 / Public Domain verified!
          ========================================================================= */
 
-      // 1A. Wikimedia East/South Asian, Islamic & World Architecture / Photography (Strict CC0/PD)
+      // 1A. RUSSIAN PHOTOGRAPHIC ARCHIVES, WOODEN ARCHITECTURE & PROKUDIN-GORSKY (100% Public Domain: PD-Russia / LoC Prokudin-Gorsky / iNaturalist Russia CC0)
+      const RUSSIA_ARCH_TOPICS = [
+        'Prokudin-Gorskii',
+        'Kizhi wooden church',
+        'Russian wooden architecture',
+        'Solovetsky monastery',
+        'Suzdal church architecture',
+        'Veliky Novgorod church',
+        'Pskov fortress church',
+        'Russian North wooden',
+        'Maxim Dmitriev Volga',
+        'William Carrick Russia',
+        'Siberian taiga archival',
+        'Baikal archival photograph'
+      ];
+
+      const LOC_RUSSIA_TOPICS = [
+        'Prokudin-Gorskii',
+        'Prokudin-Gorskii church',
+        'Prokudin-Gorskii river',
+        'Prokudin-Gorskii monastery',
+        'Prokudin-Gorskii Ural',
+        'Prokudin-Gorskii Samarkand',
+        'Russia wooden church',
+        'Siberia archival'
+      ];
+
+      async function discoverRussianArchAndPhotoPD() {
+        const branch = randInt(0, 2);
+        if (branch === 0) {
+          // Library of Congress — Sergei Mikhailovich Prokudin-Gorsky (1905-1915) color glass-plate Russian Empire archive (100% PD)
+          const q = LOC_RUSSIA_TOPICS[randInt(0, LOC_RUSSIA_TOPICS.length - 1)];
+          const page = randInt(1, 8);
+          const api = `https://www.loc.gov/photos/?q=${encodeURIComponent(q)}&fo=json&c=24&sp=${page}`;
+          const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+          const results = data && data.results;
+          if (Array.isArray(results) && results.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(results)) {
+              const rights = ((item && item.rights_advisory) || '').toLowerCase();
+              const restr = JSON.stringify((item && item.access_restricted) || false).toLowerCase();
+              if (restr === 'true') continue;
+              if (rights && !/no known restrictions|public domain|not restricted/i.test(rights)) continue;
+              // Skip raw uncropped triple-frame glass negatives ("three-color" strip) in favor of composite single frames when flagged in title
+              const title = ((item && item.title) || '').toLowerCase();
+              if (/digital file from glass neg|three-color separation/i.test(title)) continue;
+              const imgs = item && item.image_url;
+              if (!Array.isArray(imgs) || imgs.length === 0) continue;
+              let chosen = '';
+              for (const u of imgs) {
+                if (typeof u === 'string' && /\.(jpe?g|png)/i.test(u) && !/\.svg/i.test(u)) {
+                  chosen = u.replace(/^http:\/\//i, 'https://').split('#')[0];
+                  if (/pct:50|_[0-9]+px|r\.jpg|v\.jpg/i.test(chosen)) break;
+                }
+              }
+              if (chosen) out.push(chosen);
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        } else if (branch === 1) {
+          // Wikimedia Commons — PD-Russia / Wooden architecture of Russian North / Prokudin-Gorsky / Dmitriev / Old Moscow & St. Petersburg
+          const topic = RUSSIA_ARCH_TOPICS[randInt(0, RUSSIA_ARCH_TOPICS.length - 1)];
+          const q = `filetype:bitmap (incategory:"PD-Russia" OR incategory:"PD-Russia-1996" OR incategory:"PD-RusEmpire" OR incategory:"PD-old-100" OR haswbstatement:P275=Q6938433) ${topic}`;
+          const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 45)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+          const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+          const thumbs = extractWikimediaThumbs(data);
+          if (thumbs.length > 0) return takeRandomSubset(thumbs, 3);
+        }
+        // Branch 2 / Fallback: iNaturalist Russian Nature (place_id=7161 Russia: Karelia, Baikal, Altai, Kamchatka, Taiga — Strict CC0!)
+        const page = randInt(1, 30);
+        const api = `https://api.inaturalist.org/v1/observations?photos=true&photo_license=cc0&quality_grade=research&place_id=7161&per_page=20&page=${page}`;
+        const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+        const results = data && data.results;
+        if (!Array.isArray(results)) return [];
+        const out = [];
+        for (const obs of shuffleArray(results)) {
+          const photos = obs && obs.photos;
+          if (!Array.isArray(photos)) continue;
+          for (const ph of photos) {
+            if (!ph || !ph.url) continue;
+            if ((ph.license_code || '').toLowerCase() !== 'cc0') continue;
+            out.push(ph.url.replace('square', 'medium').replace(/^http:\/\//i, 'https://'));
+            break;
+          }
+        }
+        return takeRandomSubset(out, 3);
+      }
+
+      // 1B. Wikimedia East/South Asian, Islamic & World Architecture / Photography (Strict CC0/PD)
       const WIKI_WORLD_ARCH_PHOTO_QUERIES = [
         'Kyoto temple pagoda', 'shinto shrine torii', 'Meiji Japan photograph',
         'Chinese pagoda garden', 'Forbidden City architecture', 'shan shui landscape',
@@ -511,13 +603,13 @@
         return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // 1B. Wikimedia Global CC0 Photography Categories
+      // 1C. Wikimedia Global CC0 Photography Categories
       const WIKI_CC0_CATEGORIES = [
         'Photographs_by_Unsplash',
         'CC-Zero_photographs',
         'Images_from_PxHere',
         'PD-Japan-oldphoto',
-        'PD-India'
+        'PD-Russia'
       ];
 
       async function discoverWikimediaCC0Photos() {
@@ -529,12 +621,12 @@
         return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // 1C. Library of Congress World Archival Photographs (Japan, China, India, Persia, Silk Road — PD / No Known Restrictions)
+      // 1D. Library of Congress World Archival Photographs (Japan, China, India, Russia, Silk Road — PD)
       const LOC_WORLD_PHOTO_TOPICS = [
         'Japan temple', 'Tokyo street', 'Kyoto shrine', 'Yokohama harbor',
         'China pagoda', 'Peking architecture', 'Great Wall China', 'Yangtze river',
         'India temple', 'Benares river', 'Taj Mahal Agra', 'Himalaya mountain',
-        'Samarkand architecture', 'Persia mosque', 'Jerusalem courtyard', 'Cairo street',
+        'Samarkand architecture', 'Persia mosque', 'Prokudin-Gorskii', 'Siberia river',
         'Java temple', 'Ceylon architecture', 'Siam pagoda'
       ];
 
@@ -565,9 +657,8 @@
         return takeRandomSubset(out, 3);
       }
 
-      // 1D. iNaturalist Global Biomes & Asian/Tropical Flora/Fauna (Strict CC0 ONLY: photo_license=cc0)
-      // place_id: 6737=Japan, 6903=China, 6681=India, 6966=Indonesia, 97392=Asia, 97391=Africa, 0=Worldwide
-      const INAT_PLACE_IDS = [6737, 6903, 6681, 6966, 97392, 97391, 0];
+      // 1E. iNaturalist Global Biomes (7161=Russia, 6737=Japan, 6903=China, 6681=India, 6966=Indonesia, 97392=Asia, 97391=Africa, 0=World — Strict CC0)
+      const INAT_PLACE_IDS = [7161, 6737, 6903, 6681, 6966, 97392, 97391, 0];
 
       async function discoverINaturalistCC0Photos() {
         const placeId = INAT_PLACE_IDS[randInt(0, INAT_PLACE_IDS.length - 1)];
@@ -591,7 +682,7 @@
         return takeRandomSubset(out, 3);
       }
 
-      // 1E. Picsum Free Photographic Seeds (true cryptographic random seed)
+      // 1F. Picsum Free Photographic Seeds
       const PICSUM_RATIOS = [
         [1280, 854], [854, 1280], [1080, 1080], [1280, 960], [960, 1280]
       ];
@@ -607,21 +698,93 @@
       }
 
       /* =========================================================================
-         POOL 2: EASTERN, ASIAN, ISLAMIC, AFRICAN & GLOBAL ART / ARCHIVES / COSMOS
+         POOL 2: RUSSIAN AVANT-GARDE / ICONS / LUBOK + EASTERN, ASIAN, ISLAMIC & COSMOS
          100% CC0 / Public Domain verified on every single object!
          ========================================================================= */
 
-      // 2A. JAPANESE ART & UKIYO-E / BYOBU / SUMI-E (Strict CC0 & PD across Cleveland Japanese Dept, Met Dept 6, Chicago Arts of Asia & Wikimedia PD-Japan)
+      // 2A. RUSSIAN AVANT-GARDE, ICONS, FRESCOES, LUBOK & LANDSCAPE MASTERWORKS (Strict PD: died <= 1955 / >70 yrs p.m.a. + Museum CC0)
+      // Kandinsky (d.1944), Malevich (d.1935), Popova (d.1924), Rozanova (d.1918), Filonov (d.1941), Tatlin (d.1953),
+      // El Lissitzky (d.1941), Larionov, Kustodiev (d.1927), Vrubel (d.1910), Roerich (d.1947), Levitan (d.1900),
+      // Kuindzhi (d.1910), Bilibin (d.1942), Rublev, Dionisius, Novgorod icons, Russian lubok!
+      const RUSSIAN_ART_WIKI_TOPICS = [
+        'Kazimir Malevich painting',
+        'Wassily Kandinsky painting',
+        'Lyubov Popova painting',
+        'Olga Rozanova',
+        'Pavel Filonov',
+        'El Lissitzky Proun',
+        'Mikhail Vrubel',
+        'Nicholas Roerich Himalaya',
+        'Arkhip Kuindzhi',
+        'Isaac Levitan landscape',
+        'Ivan Bilibin illustration',
+        'Andrei Rublev icon',
+        'Novgorod icon tempera',
+        'Dionisius fresco Ferapontov',
+        'Russian lubok print',
+        'Boris Kustodiev'
+      ];
+
+      const RUSSIAN_ART_MUSEUM_QUERIES = [
+        'Kandinsky', 'Malevich', 'Russian icon', 'Lyubov Popova', 'El Lissitzky', 'Faberge', 'Russia textile', 'Roerich'
+      ];
+
+      async function discoverRussianArtAndIconsCC0() {
+        const branch = randInt(0, 2);
+        if (branch === 0) {
+          // Wikimedia Commons — Tretyakov Gallery / Russian Museum / Icons / Suprematism / Lubok (Strict PD-old-100 / PD-Russia)
+          const topic = RUSSIAN_ART_WIKI_TOPICS[randInt(0, RUSSIAN_ART_WIKI_TOPICS.length - 1)];
+          const q = `filetype:bitmap (incategory:"PD-Art_(PD-old-100)" OR incategory:"PD-Art_(PD-old-70)" OR incategory:"PD-Russia" OR incategory:"PD-RusEmpire" OR incategory:"PD-old-100") ${topic}`;
+          const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 35)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+          const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
+          const thumbs = extractWikimediaThumbs(data);
+          if (thumbs.length > 0) return takeRandomSubset(thumbs, 3);
+        } else if (branch === 1) {
+          // Art Institute of Chicago — Kandinsky, Malevich, Russian Avant-Garde & Icons (Strict is_public_domain=true IIIF)
+          const rq = RUSSIAN_ART_MUSEUM_QUERIES[randInt(0, RUSSIAN_ART_MUSEUM_QUERIES.length - 1)];
+          const page = randInt(1, 5);
+          const api = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(rq)}&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
+          const data = await fetchJsonWithTimeout(api, 3800);
+          const list = data && data.data;
+          const iiifBase = (data && data.config && data.config.iiif_url) || 'https://www.artic.edu/iiif/2';
+          if (Array.isArray(list) && list.length > 0) {
+            const out = [];
+            for (const item of shuffleArray(list)) {
+              if (item && item.image_id && item.is_public_domain === true) {
+                out.push(`${iiifBase}/${encodeURIComponent(item.image_id)}/full/843,/0/default.jpg`);
+              }
+            }
+            if (out.length > 0) return takeRandomSubset(out, 3);
+          }
+        }
+        // Branch 2 / Fallback: Cleveland Museum of Art & The Met — Russian Icons, Kandinsky, Enamels, Textiles (Strict CC0)
+        const cmaQueries = ['Russia', 'Russian icon', 'Kandinsky', 'Malevich'];
+        const cq = cmaQueries[randInt(0, cmaQueries.length - 1)];
+        const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&q=${encodeURIComponent(cq)}&limit=18&skip=${randInt(0, 40)}`;
+        const data = await fetchJsonWithTimeout(api, 3800);
+        const list = data && data.data;
+        if (Array.isArray(list) && list.length > 0) {
+          const out = [];
+          for (const item of shuffleArray(list)) {
+            if (item && item.share_license_status === 'CC0' && item.images && item.images.web && item.images.web.url) {
+              out.push(item.images.web.url);
+            }
+          }
+          if (out.length > 0) return takeRandomSubset(out, 3);
+        }
+        return [];
+      }
+
+      // 2B. JAPANESE ART & UKIYO-E / BYOBU / SUMI-E (Strict CC0 & PD)
       const JAPANESE_TOPICS = [
         'ukiyo-e woodblock', 'Hokusai', 'Hiroshige', 'byobu folding screen',
-        'sumi-e ink', 'rinpa screen', ' Edo painting', 'zen calligraphy',
+        'sumi-e ink', 'rinpa screen', 'Edo painting', 'zen calligraphy',
         'tsuba sword guard', 'kimono textile', 'surimono print', 'karesansui'
       ];
 
       async function discoverJapaneseArtCC0() {
         const branch = randInt(0, 2);
         if (branch === 0) {
-          // Cleveland Museum of Art — Japanese Art Department (Strict CC0)
           const skip = randInt(0, 1200);
           const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent('Japanese Art')}&limit=18&skip=${skip}`;
           const data = await fetchJsonWithTimeout(api, 3800);
@@ -636,7 +799,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         } else if (branch === 1) {
-          // Art Institute of Chicago — Japanese Public Domain IIIF works
           const q = JAPANESE_TOPICS[randInt(0, JAPANESE_TOPICS.length - 1)];
           const page = randInt(1, 18);
           const api = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent('Japan ' + q)}&query[term][is_public_domain]=true&page=${page}&limit=16&fields=id,image_id,is_public_domain`;
@@ -653,7 +815,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         }
-        // Branch 2 / Fallback: Wikimedia Commons PD-Japan / Ukiyo-e
         const topic = JAPANESE_TOPICS[randInt(0, JAPANESE_TOPICS.length - 1)];
         const q = `filetype:bitmap (incategory:"PD-Japan" OR incategory:"PD-Art_(PD-old-100)") ${topic}`;
         const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 60)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
@@ -661,7 +822,7 @@
         return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // 2B. CHINESE ART, SHAN SHUI SCROLLS, SONG/MING INK & BRONZES (Cleveland Chinese Dept CC0 + Met Dept 6 CC0 + Wikimedia PD-China)
+      // 2C. CHINESE ART, SHAN SHUI SCROLLS, SONG/MING INK & BRONZES (Strict CC0 & PD)
       const CHINESE_TOPICS = [
         'shan shui landscape', 'Song dynasty painting', 'Ming dynasty scroll',
         'Qing landscape ink', 'Chinese hanging scroll', 'celadon porcelain',
@@ -671,7 +832,6 @@
       async function discoverChineseArtCC0() {
         const branch = randInt(0, 2);
         if (branch === 0) {
-          // Cleveland Museum of Art — Chinese Art Department (Strict CC0)
           const skip = randInt(0, 950);
           const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent('Chinese Art')}&limit=18&skip=${skip}`;
           const data = await fetchJsonWithTimeout(api, 3800);
@@ -686,7 +846,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         } else if (branch === 1) {
-          // The Met — Department 6 (Asian Art) Chinese Public Domain works
           const terms = ['China scroll', 'Song dynasty', 'Ming painting', 'China landscape', 'China bronze'];
           const term = terms[randInt(0, terms.length - 1)];
           const searchData = await fetchJsonWithTimeout(
@@ -710,7 +869,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         }
-        // Branch 2 / Fallback: Wikimedia Commons PD-China / National Palace Museum PD scrolls on Commons
         const topic = CHINESE_TOPICS[randInt(0, CHINESE_TOPICS.length - 1)];
         const q = `filetype:bitmap (incategory:"PD-China" OR incategory:"PD-Art_(PD-old-100)") ${topic}`;
         const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 50)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
@@ -718,7 +876,7 @@
         return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // 2C. INDIAN, HIMALAYAN & SOUTHEAST ASIAN ART (Mughal/Rajput Miniatures, Chola Bronzes, Tibetan Thangkas, Mandala — Strict CC0 / PD)
+      // 2D. INDIAN, HIMALAYAN & SOUTHEAST ASIAN ART (Strict CC0 & PD)
       const SOUTH_ASIAN_TOPICS = [
         'Rajput miniature painting', 'Mughal painting', 'Pahari miniature',
         'Kangra painting', 'Chola bronze', 'Tibetan thangka mandala',
@@ -728,7 +886,6 @@
       async function discoverIndianHimalayanArtCC0() {
         const branch = randInt(0, 2);
         if (branch === 0) {
-          // Cleveland Museum of Art — Indian and Southeast Asian Art (Strict CC0)
           const skip = randInt(0, 650);
           const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent('Indian and Southeast Asian Art')}&limit=18&skip=${skip}`;
           const data = await fetchJsonWithTimeout(api, 3800);
@@ -743,7 +900,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         } else if (branch === 1) {
-          // Art Institute of Chicago — Indian / Himalayan / Southeast Asian PD IIIF
           const terms = ['India miniature', 'Rajput painting', 'Mughal', 'Tibet mandala', 'Cambodia sculpture'];
           const q = terms[randInt(0, terms.length - 1)];
           const page = randInt(1, 10);
@@ -761,7 +917,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         }
-        // Branch 2 / Fallback: Wikimedia Commons PD-India / Rajput & Mughal miniatures
         const topic = SOUTH_ASIAN_TOPICS[randInt(0, SOUTH_ASIAN_TOPICS.length - 1)];
         const q = WIKI_PD_FILTER + topic;
         const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${randInt(0, 45)}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
@@ -769,11 +924,10 @@
         return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // 2D. ISLAMIC, PERSIAN, OTTOMAN, AFRICAN & PRE-COLUMBIAN ART (Met Depts 14, 3, 5 + Cleveland Islamic/African CC0 + Freer/Sackler Smithsonian CC0)
+      // 2E. ISLAMIC, PERSIAN, OTTOMAN, AFRICAN & PRE-COLUMBIAN ART (Strict CC0 & PD)
       async function discoverIslamicAfricanAncientArtCC0() {
         const branch = randInt(0, 2);
         if (branch === 0) {
-          // The Met — Department 14 (Islamic Art), 5 (Africa, Oceania, Americas), or 3 (Ancient Near Eastern Art)
           const depts = [
             { id: 14, terms: ['Persian miniature', 'tilework', 'calligraphy', 'Shahnameh', 'carpet', 'astrolabe'] },
             { id: 5,  terms: ['mask', 'sculpture', 'textile', 'ceramic', 'gold', 'carving'] },
@@ -802,7 +956,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         } else if (branch === 1) {
-          // Cleveland Museum of Art — Islamic Art or African Art (Strict CC0)
           const deptName = Math.random() < 0.55 ? 'Islamic Art' : 'African Art';
           const skip = randInt(0, 220);
           const api = `https://openaccess-api.clevelandart.org/api/artworks/?has_image=1&cc0=1&department=${encodeURIComponent(deptName)}&limit=18&skip=${skip}`;
@@ -818,7 +971,6 @@
             if (out.length > 0) return takeRandomSubset(out, 3);
           }
         }
-        // Branch 2 / Fallback: Smithsonian National Museum of Asian Art (Freer|Sackler unit_code:FSG) & African Art (NMAfA) Strict CC0
         const siQueries = ['unit_code:FSG AND Japan', 'unit_code:FSG AND China', 'unit_code:FSG AND Persia', 'unit_code:FSG AND India', 'unit_code:NMAfA'];
         const sq = siQueries[randInt(0, siQueries.length - 1)];
         const api = `https://api.si.edu/openaccess/api/v1.0/search?api_key=DEMO_KEY&q=${encodeURIComponent(sq + ' AND online_media_type:"Images"')}&rows=20`;
@@ -844,15 +996,27 @@
         return takeRandomSubset(out, 3);
       }
 
-      // 2E. NASA Deep Space & Planetary Textures (Public Domain)
-      const NASA_TOPICS = [
-        'nebula', 'saturn rings', 'cosmos', 'galaxy', 'jupiter clouds',
-        'mars dunes', 'solar eclipse', 'earth aurora', 'hubble deep', 'supernova'
+      // 2F. NASA PURE TELESCOPE & PLANETARY OBSERVATION IMAGES — STRICT LOGO / PATCH / INFOGRAPHIC / PR FILTER!
+      // Restricted to pure astronomical/planetary camera targets + full metadata & pixel-corner logo rejection
+      const NASA_PURE_OBSERVATION_QUERIES = [
+        'hubble nebula',
+        'webb nebula',
+        'cassini saturn rings',
+        'juno jupiter clouds',
+        'mars reconnaissance orbiter dunes',
+        'earth observatory aurora',
+        'landsat river delta',
+        'spitzer galaxy',
+        'solar dynamics observatory flare',
+        'supernova remnant hubble'
       ];
 
+      // Rejects any NASA mission patch, meatball/worm logo, PR press slide, infographic, diagram, chart, annotated plate, or crew portrait
+      const NASA_LOGO_AND_PR_REJECT_RE = /\b(logo|worm|meatball|patch|insignia|emblem|badge|seal|decal|sticker|poster|infographic|graphic|diagram|chart|graph|map|annotated|annotation|label|labeled|compass|scale\s*bar|caption|slide|briefing|presentation|press\s*conference|ceremony|portrait|headshot|crew|astronaut|administrator|director|official|facility|building|hangar|auditorium|banner|cover|brochure|booklet|calendar|wallpaper|collages?|montage|comparison|side-by-side|split|spectrum\s*plot|light\s*curve|artist'?s?\s*(concept|impression|rendering|illustration)|illustration\s*of)\b/i;
+
       async function discoverNasaLightImages() {
-        const q = NASA_TOPICS[randInt(0, NASA_TOPICS.length - 1)];
-        const page = randInt(1, 5);
+        const q = NASA_PURE_OBSERVATION_QUERIES[randInt(0, NASA_PURE_OBSERVATION_QUERIES.length - 1)];
+        const page = randInt(1, 4);
         const api = `https://images-api.nasa.gov/search?media_type=image&q=${encodeURIComponent(q)}&page=${page}`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         const items = data && data.collection && data.collection.items;
@@ -860,45 +1024,60 @@
         const out = [];
         for (const item of shuffleArray(items)) {
           const meta = item && item.data && item.data[0];
-          if (meta && meta.description && /copyright|\u00a9|all rights reserved/i.test(meta.description)) {
-            continue;
-          }
+          if (!meta) continue;
+          const title = meta.title || '';
+          const desc = meta.description || '';
+          const nasaId = meta.nasa_id || '';
+          const kw = Array.isArray(meta.keywords) ? meta.keywords.join(' ') : '';
+          const combinedText = `${title} ${nasaId} ${kw} ${desc}`;
+
+          if (/copyright|\u00a9|all rights reserved/i.test(desc)) continue;
+          // Strict rejection of logos, patches, infographics, annotated charts, PR events & artist concepts
+          if (NASA_LOGO_AND_PR_REJECT_RE.test(combinedText)) continue;
+
           const links = item && item.links;
           if (!Array.isArray(links)) continue;
           let chosen = '';
           for (const lk of links) {
             if (!lk || !lk.href) continue;
             const u = lk.href.replace(/^http:\/\//i, 'https://');
+            if (/logo|patch|insignia|banner|chart|diagram/i.test(u)) continue;
             if (/\.(jpe?g|png|webp)$/i.test(u)) {
               chosen = u;
               if (lk.rel === 'preview' || /~(thumb|small|medium)\./i.test(u)) break;
             }
           }
-          if (chosen) out.push(chosen);
+          // Tag with `#nasa_clean` fragment (stripped before network fetch or ignored by HTTP) so pixel-level corner-watermark cropper knows it's NASA!
+          if (chosen) out.push(chosen + '#gb_nasa');
           if (out.length >= 10) break;
         }
         return takeRandomSubset(out, 2);
       }
 
-      // 2F. Global Scientific & Esoteric Archives (Arabic Astronomy, Sanskrit/Tibetan Cosmology, Chinese Herbal/Star Maps, BHL & Wellcome PD)
+      // 2G. Global & Old-Russian Scientific / Esoteric Manuscripts (Slavic Illuminated Chronicles, Lubok, Arabic Astronomy, Sanskrit/Tibetan Cosmology, Chinese Star Maps — PD)
       const WIKI_GLOBAL_MANUSCRIPT_QUERIES = [
-        'Arabic astronomical manuscript', 'Persian alchemy astronomy',
-        'Chinese star chart manuscript', 'Sanskrit cosmological diagram',
-        'Tibetan medical painting', 'Japanese botanical woodblock',
-        'Ottoman calligraphy illumination', 'ancient world map manuscript',
-        'botanical illustration', 'micrograph'
+        'Russian illuminated chronicle miniature',
+        'Old Believers illuminated manuscript',
+        'Slavic manuscript ornament',
+        'Arabic astronomical manuscript',
+        'Persian alchemy astronomy',
+        'Chinese star chart manuscript',
+        'Sanskrit cosmological diagram',
+        'Tibetan medical painting',
+        'Japanese botanical woodblock',
+        'Ottoman calligraphy illumination'
       ];
 
       async function discoverGlobalArchivesAndPlates() {
         const topic = WIKI_GLOBAL_MANUSCRIPT_QUERIES[randInt(0, WIKI_GLOBAL_MANUSCRIPT_QUERIES.length - 1)];
-        const offset = randInt(0, 45);
+        const offset = randInt(0, 40);
         const q = WIKI_PD_FILTER + topic;
         const api = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=20&gsroffset=${offset}&prop=imageinfo&iiprop=url|mime|extmetadata&iiurlwidth=1280&format=json&origin=*`;
         const data = await fetchJsonWithTimeout(api, API_TIMEOUT_MS);
         return takeRandomSubset(extractWikimediaThumbs(data), 3);
       }
 
-      // 2G. World Museum Masterworks (Balanced East/South Asia, Islamic, Africa & Europe — Met / Cleveland / Chicago CC0)
+      // 2H. World Museum Masterworks (Balanced East/South Asia, Islamic, Africa & Europe — Met / Cleveland / Chicago CC0)
       async function discoverWorldMuseumsMasterworks() {
         const roll = randInt(0, 2);
         if (roll === 0) {
@@ -929,7 +1108,6 @@
           }
           return takeRandomSubset(out, 2);
         } else {
-          // Weighted towards non-Western Met departments (6=Asian, 14=Islamic, 5=Africa/Oceania/Americas, 10=Egyptian, 11=European)
           const depts = [6, 6, 14, 5, 10, 11];
           const deptId = depts[randInt(0, depts.length - 1)];
           const terms = ['landscape', 'scroll', 'painting', 'textile', 'ceramic', 'temple'];
@@ -1163,10 +1341,35 @@
                 throw new Error('White document page rejected');
               }
 
-              sx = Math.round((tLeft / S) * origW);
-              sy = Math.round((tTop / S) * origH);
-              sw = Math.max(64, origW - sx - Math.round((tRight / S) * origW));
-              sh = Math.max(64, origH - sy - Math.round((tBot / S) * origH));
+              // Reject flat-background vector logos / mission patches (uniform white or uniform black corners surrounding a centered badge)
+              let flatCornerPx = 0;
+              const cornerCoords = [
+                [2, 2], [3, 2], [2, 3], [S - 3, 2], [S - 4, 2], [S - 3, 3],
+                [2, S - 3], [3, S - 3], [2, S - 4], [S - 3, S - 3], [S - 4, S - 3], [S - 3, S - 4]
+              ];
+              const c0 = (cornerCoords[0][1] * S + cornerCoords[0][0]) * 4;
+              const cR = data[c0], cG = data[c0 + 1], cB = data[c0 + 2];
+              for (const [cxp, cyp] of cornerCoords) {
+                const co = (cyp * S + cxp) * 4;
+                if (Math.abs(data[co] - cR) < 6 && Math.abs(data[co + 1] - cG) < 6 && Math.abs(data[co + 2] - cB) < 6) {
+                  flatCornerPx++;
+                }
+              }
+              if (flatCornerPx === cornerCoords.length && cR > 235 && cG > 235 && cB > 235) {
+                throw new Error('Flat white logo/graphic rejected');
+              }
+
+              // Extra NASA safety inset: some Webb/Hubble/Chandra press JPEGs put a tiny "NASA, ESA, CSA, STScI" credit or meatball badge in the bottom 8%
+              const isNasaTagged = typeof img.src === 'string' && /#gb_nasa|images-assets\.nasa\.gov/i.test(img.src);
+              const effTop = isNasaTagged ? Math.max(tTop, 3) : tTop;
+              const effBot = isNasaTagged ? Math.max(tBot, 5) : tBot;
+              const effLeft = isNasaTagged ? Math.max(tLeft, 3) : tLeft;
+              const effRight = isNasaTagged ? Math.max(tRight, 3) : tRight;
+
+              sx = Math.round((effLeft / S) * origW);
+              sy = Math.round((effTop / S) * origH);
+              sw = Math.max(64, origW - sx - Math.round((effRight / S) * origW));
+              sh = Math.max(64, origH - sy - Math.round((effBot / S) * origH));
             }
 
             const maxSide = Math.max(sw, sh);
@@ -1275,7 +1478,7 @@
 
       const deckA = createDeck(
         [
-          discoverWikimediaWorldArchPhotos,
+          discoverRussianArchAndPhotoPD,
           discoverWikimediaWorldArchPhotos,
           discoverLibraryOfCongressWorldPhotos,
           discoverINaturalistCC0Photos,
@@ -1288,6 +1491,7 @@
 
       const deckB = createDeck(
         [
+          discoverRussianArtAndIconsCC0,
           discoverJapaneseArtCC0,
           discoverChineseArtCC0,
           discoverIndianHimalayanArtCC0,
